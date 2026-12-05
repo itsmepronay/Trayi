@@ -1,0 +1,62 @@
+package com.example.trayi.di
+
+import android.content.Context
+import com.example.trayi.ai.contracts.CredentialVault
+import com.example.trayi.ai.contracts.InMemoryDevCredentialVault
+import com.example.trayi.ai.providers.gemini.GeminiProvider
+import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
+import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
+import com.example.trayi.ai.registry.ProviderRegistry
+import com.example.trayi.core.security.AndroidKeystoreAesGcmCipher
+import com.example.trayi.core.security.EncryptedCredentialVault
+import com.example.trayi.core.security.FileVaultBackingStore
+import com.example.trayi.data.local.database.TrayiDatabase
+import com.example.trayi.data.local.repositories.RoomTrayiRepository
+import com.example.trayi.data.repository.InMemoryTrayiRepository
+import com.example.trayi.data.repository.TrayiRepository
+import okhttp3.OkHttpClient
+import java.io.File
+
+/**
+ * Simple manual constructor-injection container for Trayi.
+ * Keeps UI, orchestration, provider adapters, Room SQLite persistence, and Keystore vault decoupled.
+ */
+class TrayiContainer(
+    val credentialVault: CredentialVault = InMemoryDevCredentialVault(),
+    httpClient: OkHttpClient = OpenAiCompatibleProvider.createDefaultHttpClient(),
+    val providerRegistry: ProviderRegistry = ProviderRegistry(
+        adapters = listOf(
+            DevelopmentMockProvider(),
+            OpenAiCompatibleProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
+            GeminiProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
+        ),
+    ),
+    val repository: TrayiRepository = InMemoryTrayiRepository(),
+) {
+    companion object {
+        /**
+         * Creates the production Android container using:
+         * - EncryptedCredentialVault (Android Keystore AES-256-GCM in `noBackupFilesDir`)
+         * - RoomTrayiRepository (local SQLite `trayi_local.db` for non-secret data)
+         */
+        fun forAndroid(appContext: Context): TrayiContainer {
+            val vaultFile = File(appContext.noBackupFilesDir, FileVaultBackingStore.DEFAULT_FILENAME)
+            val encryptedVault = EncryptedCredentialVault(
+                cipher = AndroidKeystoreAesGcmCipher(),
+                backingStore = FileVaultBackingStore(vaultFile),
+            )
+            val database = TrayiDatabase.create(appContext)
+            val roomRepository = RoomTrayiRepository(database)
+            return TrayiContainer(
+                credentialVault = encryptedVault,
+                repository = roomRepository,
+            )
+        }
+    }
+}

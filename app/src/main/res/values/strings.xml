@@ -1,0 +1,84 @@
+<resources>
+    <string name="app_name">Trayi</string>
+    <string name="app_tagline">Privacy-first multi-LLM chat with your own keys</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_conversations">Conversations</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Chat Screen -->
+    <string name="chat_new_conversation">New chat</string>
+    <string name="chat_edit_title">Edit conversation title</string>
+    <string name="chat_select_model">Select provider and model</string>
+    <string name="chat_composer_placeholder">Message %1$s…</string>
+    <string name="chat_send_message">Send message</string>
+    <string name="chat_stop_generation">Stop generation</string>
+    <string name="chat_copy_message">Copy message</string>
+    <string name="chat_copy_code">Copy code</string>
+    <string name="chat_retry_response">Retry</string>
+    <string name="chat_dismiss_error">Dismiss</string>
+    <string name="chat_copied_snackbar">Copied to clipboard</string>
+    <string name="chat_dev_mock_banner">Development Mock Active — Simulated local responses, not live AI output</string>
+    <string name="chat_dev_mock_badge">DEV MOCK</string>
+    <string name="chat_state_submitting">Preparing request…</string>
+    <string name="chat_state_streaming">Streaming response…</string>
+    <string name="chat_state_cancelled">Generation stopped by user</string>
+    <string name="chat_empty_title">Start a private conversation</string>
+    <string name="chat_empty_subtitle">Messages stay on your device by default and are only sent to the provider you choose when you tap Send.</string>
+    <string name="chat_rename_dialog_title">Rename conversation</string>
+    <string name="chat_rename_label">Conversation title</string>
+    <string name="chat_save_action">Save</string>
+    <string name="chat_cancel_action">Cancel</string>
+    <string name="chat_role_you">You</string>
+
+    <!-- Conversations Screen -->
+    <string name="conversations_title">Conversations</string>
+    <string name="conversations_search_placeholder">Search conversations and messages…</string>
+    <string name="conversations_clear_search">Clear search</string>
+    <string name="conversations_empty_title">No saved conversations</string>
+    <string name="conversations_empty_subtitle">Start a new chat to begin. Conversations are stored locally on your device.</string>
+    <string name="conversations_no_search_results">No matching conversations found</string>
+    <string name="conversations_delete_title">Delete conversation?</string>
+    <string name="conversations_delete_message">This removes the conversation and its messages from local storage on this device.</string>
+    <string name="conversations_delete_action">Delete</string>
+    <string name="conversations_rename_action">Rename</string>
+    <string name="conversations_more_actions">Conversation options</string>
+
+    <!-- Models & Providers Screen -->
+    <string name="models_title">Models &amp; Providers</string>
+    <string name="models_active_label">Active Model</string>
+    <string name="models_providers_section">Configured Providers</string>
+    <string name="models_catalog_section">Available Models</string>
+    <string name="models_add_provider">Add Provider</string>
+    <string name="models_test_connection">Test Connection</string>
+    <string name="models_testing_connection">Testing…</string>
+    <string name="models_byok_notice_title">Bring Your Own Key (BYOK)</string>
+    <string name="models_byok_notice_body">Trayi connects directly to the provider you configure. API usage is billed by your provider separately from consumer web subscriptions such as ChatGPT, Claude, or Google AI plans.</string>
+    <string name="models_milestone_notice">Milestone 3 Active: Conversations, non-secret profiles, model catalog, and settings persist locally in Room SQLite while API keys remain exclusively in Android Keystore AES-GCM storage.</string>
+    <string name="models_custom_endpoint_title">Configure Provider Profile</string>
+    <string name="models_display_name_label">Display name</string>
+    <string name="models_base_url_label">Base URL</string>
+    <string name="models_model_id_label">Default model ID</string>
+    <string name="models_api_key_label">API key (optional for local Ollama)</string>
+    <string name="models_validate_save">Validate &amp; Save Profile</string>
+    <string name="models_ollama_local_note">Ollama runs on your computer or another reachable host—not directly on Android in MVP. Use a secure tunnel or trusted LAN, and never expose an unauthenticated Ollama port to the public internet.</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance_section">Appearance</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_privacy_section">Privacy &amp; Data Boundary</string>
+    <string name="settings_storage_section">Local Storage &amp; Export</string>
+    <string name="settings_export_title">Export conversations (secret-free JSON)</string>
+    <string name="settings_export_subtitle">Copies a sanitized JSON export to clipboard. API keys and credentials are never included.</string>
+    <string name="settings_clear_all_title">Delete all local conversations</string>
+    <string name="settings_clear_all_subtitle">Permanently removes all saved chats and resets to a fresh workspace.</string>
+    <string name="settings_clear_all_dialog_title">Delete all local data?</string>
+    <string name="settings_clear_all_dialog_body">All local conversations and messages will be permanently cleared. This action cannot be undone.</string>
+    <string name="settings_clear_all_confirm">Delete all</string>
+    <string name="settings_about_section">About Trayi</string>
+</resources>

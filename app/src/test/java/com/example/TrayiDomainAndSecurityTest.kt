@@ -1,0 +1,242 @@
+package com.example
+
+import com.example.trayi.ai.contracts.ChatMessage
+import com.example.trayi.ai.contracts.InMemoryDevCredentialVault
+import com.example.trayi.ai.contracts.MessageRole
+import com.example.trayi.ai.contracts.ProviderError
+import com.example.trayi.ai.contracts.ProviderType
+import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
+import com.example.trayi.ai.registry.ProviderRegistry
+import com.example.trayi.core.security.EndpointValidator
+import com.example.trayi.data.repository.InMemoryTrayiRepository
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrayiDomainAndSecurityTest {
+
+    @Test
+    fun endpointValidator_rejectsHttpAndPrivateHostsForRemoteProviders() {
+        val httpResult = EndpointValidator.validateEndpointUrl(
+            "http://api.openai.com/v1",
+            ProviderType.OPENAI_COMPATIBLE,
+        )
+        assertFalse(httpResult.isValid)
+
+        val loopbackResult = EndpointValidator.validateEndpointUrl(
+            "https://127.0.0.1:8080/v1",
+            ProviderType.OPENAI_COMPATIBLE,
+        )
+        assertFalse(loopbackResult.isValid)
+
+        val metadataResult = EndpointValidator.validateEndpointUrl(
+            "https://169.254.169.254/latest/meta-data",
+            ProviderType.OPENAI_COMPATIBLE,
+        )
+        assertFalse(metadataResult.isValid)
+
+        val privateLanResult = EndpointValidator.validateEndpointUrl(
+            "https://192.168.1.50/v1",
+            ProviderType.OPENAI_COMPATIBLE,
+        )
+        assertFalse(privateLanResult.isValid)
+    }
+
+    @Test
+    fun endpointValidator_rejectsEmbeddedCredentialsInUrl() {
+        val result = EndpointValidator.validateEndpointUrl(
+            "https://user:secretpass@api.example.com/v1",
+            ProviderType.OPENAI_COMPATIBLE,
+        )
+        assertFalse(result.isValid)
+        assertTrue(result.errorMessage.orEmpty().contains("Embedded credentials", ignoreCase = true))
+    }
+
+    @Test
+    fun endpointValidator_allowsLocalOllamaWithWarning_blocksPublicHttpOllama() {
+        val lanResult = EndpointValidator.validateEndpointUrl(
+            "http://192.168.1.100:11434/",
+            ProviderType.OLLAMA,
+        )
+        assertTrue(lanResult.isValid)
+        assertEquals("http://192.168.1.100:11434", lanResult.normalizedUrl)
+        assertNotNull(lanResult.securityWarning)
+
+        val publicHttpResult = EndpointValidator.validateEndpointUrl(
+            "http://ollama.public-example.com:11434",
+            ProviderType.OLLAMA,
+        )
+        assertFalse(publicHttpResult.isValid)
+    }
+
+    @Test
+    fun endpointValidator_validatesHeadersAndRedactsSecrets() {
+        val badHeader = EndpointValidator.validateCustomHeaders(mapOf("Host" to "evil.com"))
+        assertFalse(badHeader.isValid)
+
+        val crlfHeader = EndpointValidator.validateCustomHeaders(mapOf("X-Test" to "a\r\nInjected: 1"))
+        assertFalse(crlfHeader.isValid)
+
+        val redacted = EndpointValidator.redactHeaders(
+            mapOf(
+                "Authorization" to "Bearer sk-1234567890abcdef",
+                "X-Custom" to "safe-value",
+            ),
+        )
+        assertEquals("[REDACTED]", redacted["Authorization"])
+        assertEquals("safe-value", redacted["X-Custom"])
+
+        val cleanedText = EndpointValidator.redactSecretsInText("Failed with key sk-abcdef1234567890")
+        assertFalse(cleanedText.contains("sk-abcdef1234567890"))
+    }
+
+    @Test
+    fun endpointValidator_rejectsSecretBearingCustomHeadersBeforePersistence() {
+        val secretNameResult = EndpointValidator.validateCustomHeaders(
+            mapOf("X-Auth-Token" to "value-123"),
+        )
+        assertFalse(secretNameResult.isValid)
+
+        val secretKeyNameResult = EndpointValidator.validateCustomHeaders(
+            mapOf("X-Secret-Key" to "value-123"),
+        )
+        assertFalse(secretKeyNameResult.isValid)
+
+        val cookieHeaderResult = EndpointValidator.validateCustomHeaders(
+            mapOf("Cookie" to "sid=abc"),
+        )
+        assertFalse(cookieHeaderResult.isValid)
+
+        val secretValueResult = EndpointValidator.validateCustomHeaders(
+            mapOf("X-Trace-Header" to "sk-1234567890abcdefghij"),
+        )
+        assertFalse(secretValueResult.isValid)
+
+        val safeHeaderResult = EndpointValidator.validateCustomHeaders(
+            mapOf("X-Organization-Id" to "org_trayi_alpha"),
+        )
+        assertTrue(safeHeaderResult.isValid)
+    }
+
+    @Test
+    fun credentialVault_storesMasksAndWipesKeys() = runTest {
+        val vault = InMemoryDevCredentialVault()
+        val raw = "test_placeholder_key_value_1234".toCharArray()
+        val ref = vault.storeKey("alias_test", raw)
+
+        assertTrue(ref.hasStoredSecret)
+        assertTrue(vault.hasKey("alias_test"))
+        assertFalse(ref.maskedPreview.orEmpty().contains("placeholder_key"))
+
+        vault.deleteKey("alias_test")
+        assertFalse(vault.hasKey("alias_test"))
+        assertNull(vault.getKeyPreview("alias_test"))
+    }
+
+    @Test
+    fun developmentMockProvider_streamsChunksAndMapsErrorTriggers() = runTest {
+        val mock = DevelopmentMockProvider(chunkDelayMs = 0L)
+        val profile = DevelopmentMockProvider.defaultProfile()
+        val model = DevelopmentMockProvider.defaultModelsFor(profile.id).first()
+
+        val chunks = mock.streamChat(
+            profile = profile,
+            model = model,
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    conversationId = "c1",
+                    role = MessageRole.USER,
+                    content = "Give me a Kotlin code example",
+                ),
+            ),
+        ).toList()
+
+        assertTrue(chunks.size > 5)
+        assertTrue(chunks.last().isFinal)
+        assertNotNull(chunks.last().usage)
+        assertTrue(chunks.last().usage!!.isEstimated)
+
+        // Verify simulated rate-limit error mapping
+        var caughtError: ProviderError? = null
+        try {
+            mock.streamChat(
+                profile = profile,
+                model = model,
+                messages = listOf(
+                    ChatMessage(
+                        id = "m2",
+                        conversationId = "c1",
+                        role = MessageRole.USER,
+                        content = "/error rate_limit",
+                    ),
+                ),
+            ).toList()
+        } catch (e: ProviderError) {
+            caughtError = e
+        }
+        assertTrue(caughtError is ProviderError.RateLimited)
+        assertTrue(caughtError!!.isRetryable)
+    }
+
+    @Test
+    fun repositoryExport_neverContainsSecretsAndPreservesHistoryOnModelSwitch() = runTest {
+        val repo = InMemoryTrayiRepository()
+        repo.initialize()
+        val conv = repo.createConversation(
+            providerProfileId = DevelopmentMockProvider.PROFILE_ID,
+            modelId = "mock/trayi-fast",
+            title = "Model Switch Test",
+        )
+        val withMsg = conv.copy(
+            messages = listOf(
+                ChatMessage(
+                    id = "u1",
+                    conversationId = conv.id,
+                    role = MessageRole.USER,
+                    content = "Hello Trayi",
+                ),
+            ),
+        )
+        repo.upsertConversation(withMsg)
+
+        // Switching model keeps existing messages intact
+        repo.updateConversationActiveModel(
+            conversationId = conv.id,
+            providerProfileId = DevelopmentMockProvider.PROFILE_ID,
+            modelId = "mock/trayi-code",
+        )
+        val updated = repo.getConversationOnce(conv.id)!!
+        assertEquals("mock/trayi-code", updated.activeModelId)
+        assertEquals(1, updated.messages.size)
+
+        val exportedJson = repo.exportConversationsSecretFreeJson()
+        assertTrue(exportedJson.contains("\"containsSecrets\": false"))
+        assertTrue(exportedJson.contains("Model Switch Test"))
+        assertFalse(exportedJson.contains("vault_key_"))
+    }
+
+    @Test
+    fun providerRegistry_resolvesMockAndPendingAdaptersCleanly() {
+        val registry = ProviderRegistry(listOf(DevelopmentMockProvider(chunkDelayMs = 0L)))
+        assertTrue(registry.isAdapterRegistered(ProviderType.DEVELOPMENT_MOCK))
+        assertFalse(registry.isAdapterRegistered(ProviderType.ANTHROPIC))
+
+        val mockProfile = DevelopmentMockProvider.defaultProfile()
+        assertTrue(registry.resolve(mockProfile).isDevelopmentMock)
+
+        // Verify default DI container registers Mock, OpenAI-Compatible, and native Gemini (leaving Claude/OpenRouter/Ollama pending)
+        val container = com.example.trayi.di.TrayiContainer()
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.DEVELOPMENT_MOCK))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI_COMPATIBLE))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.GEMINI))
+        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.ANTHROPIC))
+        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OPENROUTER))
+        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OLLAMA))
+    }
+}

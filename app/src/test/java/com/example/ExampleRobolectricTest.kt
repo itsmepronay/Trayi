@@ -1,0 +1,152 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import com.example.trayi.app.TrayiApp
+import com.example.trayi.app.TrayiViewModel
+import com.example.trayi.data.local.database.TrayiDatabase
+import com.example.trayi.data.local.repositories.RoomTrayiRepository
+import com.example.trayi.di.TrayiContainer
+import com.example.ui.theme.TrayiTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun appName_isTrayi() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("Trayi", appName)
+    }
+
+    @Test
+    fun navigationBetweenCoreScreens_rendersAllFourDestinations() {
+        val viewModel = TrayiViewModel(TrayiContainer())
+        composeTestRule.setContent {
+            TrayiTheme {
+                TrayiApp(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Chat screen launches with Dev Mock banner and composer
+        composeTestRule.onNodeWithTag("dev_mock_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_composer_input").assertIsDisplayed()
+
+        // Navigate to Conversations
+        composeTestRule.onNodeWithTag("nav_item_conversations").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("conversations_search_input").assertIsDisplayed()
+
+        // Navigate to Models & Providers
+        composeTestRule.onNodeWithTag("nav_item_models").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("active_model_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_provider_button").assertIsDisplayed()
+
+        // Navigate to Settings
+        composeTestRule.onNodeWithTag("nav_item_settings").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("theme_option_system").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_list").assertIsDisplayed()
+    }
+
+    @Test
+    fun roomBackedTrayiApp_initializesAndRendersAllCoreDestinations() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("chat_composer_input").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("nav_item_conversations").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("conversations_search_input").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("add_provider_button").assertIsDisplayed()
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun modelsScreen_displaysGeminiMissingKeyAndSanitizedConnectionFailure() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Navigate to Models & Providers
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+
+            // Wait for Room seeding to emit the built-in Google Gemini profile
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.providerProfiles.any { it.id == "profile_gemini_blueprint" }
+            }
+            composeTestRule.waitForIdle()
+
+            // Trigger Gemini connection test with no API key stored
+            viewModel.testProviderConnection("profile_gemini_blueprint")
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.connectionTestResults["profile_gemini_blueprint"] != null
+            }
+            composeTestRule.waitForIdle()
+
+            val result = viewModel.uiState.value.connectionTestResults["profile_gemini_blueprint"]!!
+            assertFalse(result.success)
+            assertTrue(result.headline.contains("API key", ignoreCase = true))
+
+            // Scroll Models list to the Gemini provider card and verify missing-key & failure banner render
+            composeTestRule.onNodeWithTag("models_providers_list")
+                .performScrollToNode(hasTestTag("provider_card_profile_gemini_blueprint"))
+            composeTestRule.onNodeWithTag("provider_card_profile_gemini_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("credential_status_profile_gemini_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("connection_result_profile_gemini_blueprint").assertIsDisplayed()
+        } finally {
+            database.close()
+        }
+    }
+}

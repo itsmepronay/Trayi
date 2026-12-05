@@ -1,0 +1,6 @@
+{
+  "name": "Trayi",
+  "description": "Privacy-first, local-default multi-LLM BYOK chatbot for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
