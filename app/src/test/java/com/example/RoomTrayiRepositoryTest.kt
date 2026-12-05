@@ -764,4 +764,226 @@ class RoomTrayiRepositoryTest {
             assertFalse("Gemini masked preview leaked into ${file.name}", content.contains(credRef.maskedPreview!!))
         }
     }
+
+    @Test
+    fun anthropicProfileVaultIntegration_neverPersistsApiKeyInRoomAndPreservesCachedModelsAcrossRestart() = runBlocking {
+        val dbName = "trayi_anthropic_security_${UUID.randomUUID()}.db"
+        val vaultDir = File(context.cacheDir, "vault_anthropic_${UUID.randomUUID()}").apply { mkdirs() }
+        tempDirs.add(vaultDir)
+
+        val fakeClaudeKey = "sk-ant-api03-FakeRoomVaultAuditKey9876543210xyz"
+        val vault = EncryptedCredentialVault(
+            cipher = JvmTestAesGcmCipher(),
+            backingStore = FileVaultBackingStore(File(vaultDir, "trayi_anthropic_vault.json")),
+        )
+        val credRef = vault.storeKey("vault_key_profile_anthropic_blueprint", fakeClaudeKey.toCharArray())
+
+        val db1 = openFileBackedDatabase(dbName)
+        val repo1 = RoomTrayiRepository(db1)
+        repo1.initialize()
+
+        repo1.upsertProviderProfile(
+            ProviderProfile(
+                id = "profile_anthropic_blueprint",
+                displayName = "Anthropic Claude",
+                providerType = ProviderType.ANTHROPIC,
+                baseUrl = "https://api.anthropic.com",
+                credentialRef = credRef,
+                customHeaders = mapOf(
+                    "x-api-key" to fakeClaudeKey,
+                    "anthropic-version" to "2023-06-01",
+                    "anthropic-beta" to "experimental-beta",
+                    "X-Safe-Trace" to "claude-audit",
+                ),
+                defaultModelId = "claude-sonnet-4-20250514",
+            ),
+        )
+        repo1.replaceModelsForProfile(
+            "profile_anthropic_blueprint",
+            listOf(
+                ModelInfo(
+                    id = "claude-opus-4-20250514",
+                    providerProfileId = "profile_anthropic_blueprint",
+                    providerType = ProviderType.ANTHROPIC,
+                    displayName = "Claude Opus 4",
+                    description = "Discovered from Anthropic Models API.",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                    ),
+                ),
+                ModelInfo(
+                    id = "claude-sonnet-4-20250514",
+                    providerProfileId = "profile_anthropic_blueprint",
+                    providerType = ProviderType.ANTHROPIC,
+                    displayName = "Claude Sonnet 4",
+                    description = "Discovered from Anthropic Models API.",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                    ),
+                ),
+            ),
+        )
+
+        db1.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+        db1.close()
+        openedDatabases.remove(db1)
+
+        // 1. Inspect raw SQLite rows and raw bytes for zero secret leakage
+        val dbFile = context.getDatabasePath(dbName)
+        assertTrue(dbFile.exists())
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rawDb ->
+            rawDb.rawQuery(
+                "SELECT provider_type, credential_key_alias, custom_headers_json FROM provider_profiles WHERE id = ?",
+                arrayOf("profile_anthropic_blueprint"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(ProviderType.ANTHROPIC.name, cursor.getString(0))
+                assertEquals("vault_key_profile_anthropic_blueprint", cursor.getString(1))
+                val headersJson = cursor.getString(2)
+                assertTrue(headersJson.contains("X-Safe-Trace"))
+                assertFalse(headersJson.contains("x-api-key", ignoreCase = true))
+                assertFalse(headersJson.contains("anthropic-version", ignoreCase = true))
+                assertFalse(headersJson.contains("anthropic-beta", ignoreCase = true))
+                assertFalse(headersJson.contains(fakeClaudeKey))
+            }
+        }
+
+        val relatedFiles = listOf(
+            dbFile,
+            File("${dbFile.absolutePath}-wal"),
+            File("${dbFile.absolutePath}-shm"),
+        ).filter { it.exists() }
+        for (file in relatedFiles) {
+            val content = file.readBytes().toString(Charsets.UTF_8)
+            assertFalse("Anthropic API key leaked into ${file.name}", content.contains(fakeClaudeKey))
+            assertFalse("Anthropic masked preview leaked into ${file.name}", content.contains(credRef.maskedPreview!!))
+        }
+
+        // 2. Reopen database and confirm cached Claude models persist across restart
+        val db2 = openFileBackedDatabase(dbName)
+        val repo2 = RoomTrayiRepository(db2)
+        repo2.initialize()
+        val cachedClaudeModels = repo2.modelCatalog.first().filter { it.providerProfileId == "profile_anthropic_blueprint" }
+        assertEquals(2, cachedClaudeModels.size)
+        assertTrue(cachedClaudeModels.any { it.id == "claude-opus-4-20250514" && it.displayName == "Claude Opus 4" })
+    }
+
+    @Test
+    fun openRouterProfileVaultIntegration_neverPersistsApiKeyInRoomAndPreservesCachedModelsAcrossRestart() = runBlocking {
+        val dbName = "trayi_openrouter_security_${UUID.randomUUID()}.db"
+        val vaultDir = File(context.cacheDir, "vault_openrouter_${UUID.randomUUID()}").apply { mkdirs() }
+        tempDirs.add(vaultDir)
+
+        val fakeOpenRouterKey = "sk-or-v1-FakeRoomVaultAuditKey9876543210xyz12345"
+        val vault = EncryptedCredentialVault(
+            cipher = JvmTestAesGcmCipher(),
+            backingStore = FileVaultBackingStore(File(vaultDir, "trayi_openrouter_vault.json")),
+        )
+        val credRef = vault.storeKey("vault_key_profile_openrouter_blueprint", fakeOpenRouterKey.toCharArray())
+
+        val db1 = openFileBackedDatabase(dbName)
+        val repo1 = RoomTrayiRepository(db1)
+        repo1.initialize()
+
+        repo1.upsertProviderProfile(
+            ProviderProfile(
+                id = "profile_openrouter_blueprint",
+                displayName = "OpenRouter",
+                providerType = ProviderType.OPENROUTER,
+                baseUrl = "https://openrouter.ai/api/v1",
+                credentialRef = credRef,
+                customHeaders = mapOf(
+                    "Authorization" to "Bearer $fakeOpenRouterKey",
+                    "HTTP-Referer" to "https://my-client.example.org",
+                    "X-OpenRouter-Title" to "Trayi",
+                ),
+                defaultModelId = "openrouter/auto",
+            ),
+        )
+        repo1.replaceModelsForProfile(
+            "profile_openrouter_blueprint",
+            listOf(
+                ModelInfo(
+                    id = "anthropic/claude-3.5-sonnet",
+                    providerProfileId = "profile_openrouter_blueprint",
+                    providerType = ProviderType.OPENROUTER,
+                    displayName = "Anthropic: Claude 3.5 Sonnet",
+                    description = "$3.00/M in · $15.00/M out",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = true,
+                        supportsToolCalling = true,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = 200_000,
+                    ),
+                ),
+                ModelInfo(
+                    id = "openai/gpt-4o-mini",
+                    providerProfileId = "profile_openrouter_blueprint",
+                    providerType = ProviderType.OPENROUTER,
+                    displayName = "OpenAI: GPT-4o Mini",
+                    description = "$0.15/M in · $0.60/M out",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = 128_000,
+                    ),
+                ),
+            ),
+        )
+
+        db1.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+        db1.close()
+        openedDatabases.remove(db1)
+
+        // 1. Inspect raw SQLite rows and raw DB/WAL/SHM bytes for zero secret leakage
+        val dbFile = context.getDatabasePath(dbName)
+        assertTrue(dbFile.exists())
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rawDb ->
+            rawDb.rawQuery(
+                "SELECT provider_type, credential_key_alias, custom_headers_json FROM provider_profiles WHERE id = ?",
+                arrayOf("profile_openrouter_blueprint"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(ProviderType.OPENROUTER.name, cursor.getString(0))
+                assertEquals("vault_key_profile_openrouter_blueprint", cursor.getString(1))
+                val headersJson = cursor.getString(2)
+                assertTrue(headersJson.contains("HTTP-Referer"))
+                assertTrue(headersJson.contains("X-OpenRouter-Title"))
+                assertFalse(headersJson.contains("Authorization", ignoreCase = true))
+                assertFalse(headersJson.contains(fakeOpenRouterKey))
+            }
+        }
+
+        val relatedFiles = listOf(
+            dbFile,
+            File("${dbFile.absolutePath}-wal"),
+            File("${dbFile.absolutePath}-shm"),
+        ).filter { it.exists() }
+        for (file in relatedFiles) {
+            val content = file.readBytes().toString(Charsets.UTF_8)
+            assertFalse("OpenRouter API key leaked into ${file.name}", content.contains(fakeOpenRouterKey))
+            assertFalse("OpenRouter masked preview leaked into ${file.name}", content.contains(credRef.maskedPreview!!))
+        }
+
+        // 2. Reopen database and confirm cached OpenRouter models persist across restart
+        val db2 = openFileBackedDatabase(dbName)
+        val repo2 = RoomTrayiRepository(db2)
+        repo2.initialize()
+        val cachedModels = repo2.modelCatalog.first().filter { it.providerProfileId == "profile_openrouter_blueprint" }
+        assertEquals(2, cachedModels.size)
+        val cachedClaude = cachedModels.first { it.id == "anthropic/claude-3.5-sonnet" }
+        assertEquals("Anthropic: Claude 3.5 Sonnet", cachedClaude.displayName)
+        assertTrue(cachedClaude.capabilities.supportsVision)
+        assertTrue(cachedClaude.capabilities.supportsToolCalling)
+        assertEquals(200_000, cachedClaude.capabilities.contextWindowTokens)
+    }
 }

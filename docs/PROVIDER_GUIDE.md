@@ -11,10 +11,74 @@ Users supply their own API credentials and remain responsible for provider API b
 | Development Mock | **M1 (Active)** | Local simulated `Flow` | Clearly badged as `DEV MOCK`; supports `/error ...` triggers |
 | OpenAI-Compatible | **M2 (Active — Live HTTPS)** | `POST /chat/completions` (SSE + JSON fallback), `Authorization: Bearer` | Validates HTTPS, custom headers, cross-host redirects; optional keyless mode |
 | Google Gemini | **M4A (Active — Live HTTPS)** | Native REST `POST /models/{model}:streamGenerateContent?alt=sse` & `GET /models`, `x-goog-api-key` header | Official Gemini API; never uses `?key=` URL query params; live model discovery + curated fallback |
-| Anthropic Claude | Planned (M4B) | Native Messages API (`x-api-key`, `anthropic-version`) | Native Anthropic SSE event parser (recommended next provider) |
-| OpenAI (Native) | Planned (M4C) | Official OpenAI API (`Bearer`) | Native catalog discovery & capabilities |
-| OpenRouter | Planned (M4D) | OpenRouter `/api/v1` (`Bearer`) | Provider-returned usage metadata only |
-| Ollama | Planned (M5) | Ollama `/api/chat` & `/api/tags` (NDJSON stream) | Connects to reachable computer/host; not on-device Android inference |
+| Anthropic Claude | **M4B (Active — Live HTTPS)** | Native Messages API `POST /v1/messages` (SSE + JSON fallback) & `GET /v1/models` (paginated), `x-api-key` + `anthropic-version: 2023-06-01` | Official Claude API; never combines `x-api-key` with `Authorization: Bearer`; no `anthropic-beta` |
+| OpenRouter | **M4C (Active — Live HTTPS)** | Native `POST /api/v1/chat/completions` (SSE + JSON fallback), `GET /api/v1/models`, `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi` | Exact OpenRouter model IDs, pricing summary, mid-stream SSE error handling, cached-model preservation |
+| Ollama | Planned (M5 — Next) | Ollama `/api/chat` & `/api/tags` (NDJSON stream) | Connects to reachable computer/host; not on-device Android inference |
+| OpenAI (Native) | Future milestone | Official OpenAI API (`Bearer`) | OpenAI endpoints already work via OpenAI-Compatible or OpenRouter |
+
+## OpenRouter Native Provider (Milestone 4C)
+
+### Official API Endpoints, Authentication & Optional Attribution Headers
+- **Default Base URL:** `https://openrouter.ai/api/v1` (normalizes `https://openrouter.ai`, `/api/v1`, or `/api/v1/chat/completions` cleanly without duplicating segments)
+- **Streaming Chat Endpoint:** `POST {baseUrl}/chat/completions` (default: `https://openrouter.ai/api/v1/chat/completions`)
+- **Model Discovery Endpoint:** `GET {baseUrl}/models` (default: `https://openrouter.ai/api/v1/models`)
+- **Connection / Key Verification Endpoint:** `GET {baseUrl}/auth/key` (default: `https://openrouter.ai/api/v1/auth/key`) — read-only key validation that verifies the user's Bearer key with zero generation charges (unlike `GET /api/v1/models`, which is publicly readable).
+- **Authentication:** `Authorization: Bearer <user API key>` HTTP request header (`sk-or-v1-...` keys), zeroing `CharArray` credentials immediately after header construction.
+- **Attribution Headers:** Sends `X-OpenRouter-Title: Trayi` by default. Intentionally omits `HTTP-Referer` unless explicitly provided by the user via validated non-secret custom headers (Trayi never fabricates an unowned URL).
+- **Official Documentation References:**
+  - [OpenRouter API Overview & Headers](https://openrouter.ai/docs/api-reference/overview)
+  - [OpenRouter Chat Completion (`POST /api/v1/chat/completions`)](https://openrouter.ai/docs/api-reference/chat-completion)
+  - [OpenRouter List Models (`GET /api/v1/models`)](https://openrouter.ai/docs/api-reference/list-models)
+  - [OpenRouter Streaming (SSE)](https://openrouter.ai/docs/api-reference/streaming)
+  - [OpenRouter Errors & Debugging](https://openrouter.ai/docs/api-reference/errors-and-debugging)
+
+### Obtaining a User API Key & Billing Distinction
+1. Create an API key in your **OpenRouter** account (`https://openrouter.ai/keys`). OpenRouter usage and per-model pricing are billed through your OpenRouter account credits (some `:free` models may still have rate limits or account conditions), separately from consumer AI web subscriptions such as ChatGPT Plus, Claude Pro, or Google AI plans.
+2. In Trayi, open **Models**, locate the **OpenRouter** card (`LIVE READY`), tap **Configure**, and paste your OpenRouter API key (`sk-or-v1-...`) into the masked **API Key** field. Optionally add `HTTP-Referer: https://your-site.example` in the non-secret custom headers field.
+3. Tap **Validate & Save Profile** (key is encrypted immediately via Android Keystore AES-256-GCM into `noBackupFilesDir`, never stored in Room SQLite).
+4. Tap **Test Connection** to verify your key via `GET /api/v1/auth/key` and refresh live models via `GET /api/v1/models`, or tap **Refresh Models** at any time. If live model discovery fails offline or during an upstream outage, previously cached Room models remain selectable and a sanitized message is shown.
+
+### Model Discovery, Streaming & Error Handling
+- **Live Model Catalog:** Preserves exact OpenRouter model IDs (e.g., `anthropic/claude-3.5-sonnet`, `openai/gpt-4o-mini`, `openrouter/auto`), maps `name`, `context_length` (falling back to `top_provider.context_length`), formats prompt/completion per-million-token pricing into the model description when present, and sets `supportsVision = true` only when `architecture.input_modalities` includes `"image"` and `supportsToolCalling = true` only when `supported_parameters` includes `"tools"`.
+- **SSE Streaming & Mid-Stream Errors:** Parses OpenAI-style SSE streams across arbitrary chunk boundaries and multiline `data:` frames, ignores OpenRouter keepalive comments (such as `: OPENROUTER PROCESSING`), handles `data: [DONE]` and non-streaming JSON fallback, keeps `TokenUsage` null when OpenRouter omits usage (never fabricating token counts), and detects HTTP 200 mid-stream error payloads (`error`, `choices[].error`, `error_type` / `metadata.error_type`, and `choices[].finish_reason == "error"`).
+- **Cancellation, Incomplete Output & Retry Safety:** Tapping **Stop** or switching conversations cancels the coroutine and calls OkHttp `Call.cancel()`, flushing any partial text as `CANCELLED`. Premature EOF or mid-stream errors preserve partial text as `FAILED` (**INCOMPLETE**) and never auto-retry potentially billable requests.
+- **Normalized Errors:** Handles HTTP `400`, `401`, `402` (insufficient OpenRouter credits), `403`, `404` (unsupported/unavailable model or route), `408` (timeout), `429` (rate limit + `Retry-After`), `502` (upstream provider error), `503` (no eligible provider available), timeouts, and network failures with full secret redaction.
+
+### Supported Features & Current Limitations (Milestone 4C)
+- **Supported:** Multi-turn text chat, system prompts, exact OpenRouter model routing, SSE streaming with keepalive comment handling, mid-stream HTTP 200 error handling, non-streaming JSON fallback, provider-returned token usage display, live `GET /api/v1/models` discovery, offline cached-model preservation, read-only `GET /api/v1/auth/key` verification, encrypted Keystore vault credentials, and optional validated non-secret attribution headers (`HTTP-Referer`, `X-OpenRouter-Title`).
+- **Not Yet Implemented:** Multimodal image/file attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, provider-routing preference UI (`provider.order` / `provider.allow_fallbacks`), and reasoning/thinking collapsible display.
+
+## Anthropic Claude Native Provider (Milestone 4B)
+
+### Official API Endpoints, Authentication & Versioning
+- **Default Base URL:** `https://api.anthropic.com` (also normalizes `https://api.anthropic.com/v1` cleanly without duplicating `/v1`)
+- **Streaming Chat Endpoint:** `POST {baseUrl}/v1/messages`
+- **Model Discovery & Connection Test Endpoint:** `GET {baseUrl}/v1/models` (paginated with `limit=100` and `after_id=<last_id>`, capped safely with cursor-loop protection)
+- **Authentication:** `x-api-key: <user API key>` HTTP request header exclusively. Trayi **never** sends both `x-api-key` and `Authorization: Bearer` in the same request.
+- **Version Header:** `anthropic-version: 2023-06-01` (stable documented version supporting `max_tokens`, top-level `system`, `temperature`, native SSE streaming, and `GET /v1/models`). Trayi does not send experimental `anthropic-beta` headers.
+- **Official Documentation References:**
+  - [Anthropic API Overview & Versioning](https://platform.claude.com/docs/en/api/overview)
+  - [Messages API (`POST /v1/messages`)](https://platform.claude.com/docs/en/api/messages)
+  - [Streaming Messages (SSE)](https://platform.claude.com/docs/en/build-with-claude/streaming)
+  - [Models API (`GET /v1/models`)](https://platform.claude.com/docs/en/api/models/list)
+  - [Managing API Keys](https://platform.claude.com/docs/en/manage-claude/api-keys)
+
+### Obtaining a User API Key & Billing Distinction
+1. Create an API key in the **Anthropic Console** (see [Managing API Keys](https://platform.claude.com/docs/en/manage-claude/api-keys)) with API billing credits enabled. **Anthropic API usage is billed separately from consumer Claude Pro, Max, Team, or Enterprise web subscriptions.**
+2. In Trayi, open **Models**, locate the **Anthropic Claude** card, tap **Configure**, and paste your API key into the masked **API Key** field.
+3. Tap **Save** (encrypted immediately with Android Keystore AES-256-GCM into `noBackupFilesDir`, never stored in Room SQLite).
+4. Tap **Test** to verify HTTPS reachability and automatically populate your account's live Claude models from `GET /v1/models` into Room SQLite, or tap **Refresh Models** at any time. If a live refresh fails offline or during a transient outage, previously cached Claude models remain selectable and a sanitized error is shown.
+
+### Request Mapping, Streaming & Error Handling
+- **System Prompt & Roles:** `GenerationConfig.systemPrompt` and `MessageRole.SYSTEM` messages map to Anthropic's top-level `system` field. `MessageRole.USER` maps to `"user"` and completed `MessageRole.ASSISTANT` messages map to `"assistant"`. Consecutive same-role turns are merged with `\n\n` without discarding content, and if conversation history starts with an assistant turn a neutral `[Prior conversation context]` user anchor is prepended to satisfy Anthropic's alternating-turn requirement.
+- **Required `max_tokens` & Optional `temperature`:** Every request includes `max_tokens` (using `GenerationConfig.maxOutputTokens` when set, otherwise defaulting to `4096`, clamped `1..64000`). Optional `temperature` is sent only when configured and clamped to `0.0..1.0`.
+- **Native Anthropic SSE Parser & Fallback:** Parses `message_start` (input/output usage), `content_block_start`, `content_block_delta` (emitting only visible `text_delta` content; ignoring `thinking_delta`, `signature_delta`, `input_json_delta`, and unknown future event types), `content_block_stop`, `message_delta` (`stop_reason` and cumulative `output_tokens`), `message_stop` (required valid terminal event), `ping`, and mid-stream `error` events across arbitrary chunk boundaries. Also supports non-streaming `application/json` responses as a fallback.
+- **Cancellation, Incomplete Output & Retry Safety:** Tapping **Stop** or switching conversations cancels the coroutine and calls OkHttp `Call.cancel()`, flushing any partial text to Room SQLite as `CANCELLED`. Premature EOF before `message_stop` or mid-stream network/server errors preserve partial text as `FAILED` (**INCOMPLETE**) and never auto-retry potentially billable requests.
+- **Normalized Errors:** Handles HTTP `400` (`invalid_request_error`, credit balance, invalid model), `401` (`authentication_error`), `402` (`billing_error`), `403` (`permission_error`), `404` (`not_found_error`), `413` (`request_too_large`), `429` (`rate_limit_error` + `Retry-After`), `500` (`api_error`), `529` (`overloaded_error`), timeouts, and network failures with full secret redaction.
+
+### Supported Features & Current Limitations (Milestone 4B)
+- **Supported:** Multi-turn text chat, top-level system prompts, native SSE streaming, non-streaming JSON fallback, input/output/total token usage display, paginated live `GET /v1/models` discovery, offline cached-model preservation, custom model IDs, encrypted Keystore vault credentials, and validated non-secret custom headers.
+- **Not Yet Implemented:** Multimodal image/PDF/file attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, prompt caching controls, batch APIs, and collapsible extended-thinking display.
 
 ## Google Gemini Native Provider (Milestone 4A)
 

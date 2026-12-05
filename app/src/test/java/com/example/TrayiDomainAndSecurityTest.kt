@@ -121,6 +121,34 @@ class TrayiDomainAndSecurityTest {
             mapOf("X-Organization-Id" to "org_trayi_alpha"),
         )
         assertTrue(safeHeaderResult.isValid)
+
+        val anthropicVersionOverride = EndpointValidator.validateCustomHeaders(
+            mapOf("anthropic-version" to "2023-06-01"),
+        )
+        assertFalse(anthropicVersionOverride.isValid)
+
+        val anthropicBetaOverride = EndpointValidator.validateCustomHeaders(
+            mapOf("anthropic-beta" to "experimental-feature"),
+        )
+        assertFalse(anthropicBetaOverride.isValid)
+
+        val redactedClaudeText = EndpointValidator.redactSecretsInText(
+            "Anthropic rejected key sk-ant-api03-FakeSecretValue1234567890",
+        )
+        assertFalse(redactedClaudeText.contains("sk-ant-api03-FakeSecretValue1234567890"))
+
+        val redactedOpenRouterText = EndpointValidator.redactSecretsInText(
+            "OpenRouter rejected key sk-or-v1-FakeOpenRouterSecretValue1234567890",
+        )
+        assertFalse(redactedOpenRouterText.contains("sk-or-v1-FakeOpenRouterSecretValue1234567890"))
+
+        val openRouterSafeHeaders = EndpointValidator.validateCustomHeaders(
+            mapOf(
+                "HTTP-Referer" to "https://my-app.example.org",
+                "X-OpenRouter-Title" to "Trayi",
+            ),
+        )
+        assertTrue(openRouterSafeHeaders.isValid)
     }
 
     @Test
@@ -230,13 +258,14 @@ class TrayiDomainAndSecurityTest {
         val mockProfile = DevelopmentMockProvider.defaultProfile()
         assertTrue(registry.resolve(mockProfile).isDevelopmentMock)
 
-        // Verify default DI container registers Mock, OpenAI-Compatible, and native Gemini (leaving Claude/OpenRouter/Ollama pending)
+        // Verify default DI container registers Mock, OpenAI-Compatible, native Gemini, native Claude, and native OpenRouter
         val container = com.example.trayi.di.TrayiContainer()
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.DEVELOPMENT_MOCK))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI_COMPATIBLE))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.GEMINI))
-        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.ANTHROPIC))
-        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OPENROUTER))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.ANTHROPIC))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENROUTER))
+        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI))
         assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OLLAMA))
     }
 }

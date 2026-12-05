@@ -47,6 +47,7 @@ data class TrayiUiState(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val connectionTestResults: Map<String, ConnectionTestResult> = emptyMap(),
     val testingProfileId: String? = null,
+    val refreshingModelsProfileId: String? = null,
     val isHardwareBackedVault: Boolean = false,
     val isStorageReady: Boolean = false,
     val storageError: String? = null,
@@ -209,9 +210,13 @@ class TrayiViewModel(
                 for (profile in hydratedProfiles) {
                     val adapter = container.providerRegistry.resolve(profile)
                     adapter.discoverModels(profile).onSuccess { models ->
-                        discovered.addAll(models)
-                        runCatching {
-                            container.repository.replaceModelsForProfile(profile.id, models)
+                        if (models.isNotEmpty()) {
+                            discovered.addAll(models)
+                            runCatching {
+                                container.repository.replaceModelsForProfile(profile.id, models)
+                            }
+                        } else {
+                            discovered.addAll(existingCachedModels.filter { it.providerProfileId == profile.id })
                         }
                     }.onFailure {
                         discovered.addAll(existingCachedModels.filter { it.providerProfileId == profile.id })
@@ -636,13 +641,23 @@ class TrayiViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(testingProfileId = profileId) }
             val adapter = container.providerRegistry.resolve(profile)
-            val result = adapter.testConnection(profile)
+            var result = adapter.testConnection(profile)
             if (result.success) {
-                adapter.discoverModels(profile).onSuccess { refreshedModels ->
-                    runCatching {
-                        container.repository.replaceModelsForProfile(profile.id, refreshedModels)
+                adapter.discoverModels(profile)
+                    .onSuccess { refreshedModels ->
+                        if (refreshedModels.isNotEmpty()) {
+                            runCatching {
+                                container.repository.replaceModelsForProfile(profile.id, refreshedModels)
+                            }
+                        }
                     }
-                }
+                    .onFailure { err ->
+                        val reason = (err as? ProviderError)?.userMessage
+                            ?: "Model discovery failed; previously cached models were preserved."
+                        result = result.copy(
+                            detail = "${result.detail} Model refresh skipped: $reason",
+                        )
+                    }
             }
             _uiState.update { state ->
                 state.copy(
@@ -650,6 +665,37 @@ class TrayiViewModel(
                     connectionTestResults = state.connectionTestResults + (profileId to result),
                 )
             }
+        }
+    }
+
+    /**
+     * Explicitly refreshes the model catalog for a provider profile.
+     * On failure, preserves any previously cached Room models and surfaces a sanitized error.
+     */
+    fun refreshProviderModels(profileId: String) {
+        val profile = _uiState.value.providerProfiles.firstOrNull { it.id == profileId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(refreshingModelsProfileId = profileId) }
+            val adapter = container.providerRegistry.resolve(profile)
+            adapter.discoverModels(profile)
+                .onSuccess { models ->
+                    if (models.isNotEmpty()) {
+                        runCatching {
+                            container.repository.replaceModelsForProfile(profile.id, models)
+                        }
+                        showMessage("Refreshed ${models.size} model(s) for ${profile.displayName}")
+                    } else {
+                        showMessage("No models returned for ${profile.displayName}; cached models preserved.")
+                    }
+                }
+                .onFailure { err ->
+                    val safeMsg = (err as? ProviderError)?.userMessage
+                        ?: EndpointValidator.redactSecretsInText(
+                            err.message ?: "Model discovery failed. Cached models were preserved.",
+                        )
+                    showMessage("Model refresh failed (cached models preserved): $safeMsg")
+                }
+            _uiState.update { it.copy(refreshingModelsProfileId = null) }
         }
     }
 

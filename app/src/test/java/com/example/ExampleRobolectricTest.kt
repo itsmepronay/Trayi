@@ -149,4 +149,106 @@ class ExampleRobolectricTest {
             database.close()
         }
     }
+
+    @Test
+    fun modelsScreen_displaysClaudeMissingKeyRefreshButtonAndSanitizedConnectionFailure() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Navigate to Models & Providers
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+
+            // Wait for Room seeding to emit the built-in Anthropic Claude profile
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.providerProfiles.any { it.id == "profile_anthropic_blueprint" }
+            }
+            composeTestRule.waitForIdle()
+
+            // Trigger Claude connection test with no API key stored
+            viewModel.testProviderConnection("profile_anthropic_blueprint")
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.connectionTestResults["profile_anthropic_blueprint"] != null
+            }
+            composeTestRule.waitForIdle()
+
+            val result = viewModel.uiState.value.connectionTestResults["profile_anthropic_blueprint"]!!
+            assertFalse(result.success)
+            assertTrue(result.headline.contains("API key", ignoreCase = true))
+
+            // Scroll Models list to the Claude provider card and verify missing-key badge, Refresh Models button, and failure banner
+            composeTestRule.onNodeWithTag("models_providers_list")
+                .performScrollToNode(hasTestTag("provider_card_profile_anthropic_blueprint"))
+            composeTestRule.onNodeWithTag("provider_card_profile_anthropic_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("credential_status_profile_anthropic_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("refresh_models_profile_anthropic_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("connection_result_profile_anthropic_blueprint").assertIsDisplayed()
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun modelsScreen_displaysOpenRouterMissingKeyRefreshButtonAndSanitizedConnectionFailure() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Navigate to Models & Providers
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+
+            // Wait for Room seeding to emit the built-in OpenRouter profile
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.providerProfiles.any { it.id == "profile_openrouter_blueprint" }
+            }
+            composeTestRule.waitForIdle()
+
+            // Trigger OpenRouter connection test with no API key stored
+            viewModel.testProviderConnection("profile_openrouter_blueprint")
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.connectionTestResults["profile_openrouter_blueprint"] != null
+            }
+            composeTestRule.waitForIdle()
+
+            val result = viewModel.uiState.value.connectionTestResults["profile_openrouter_blueprint"]!!
+            assertFalse(result.success)
+            assertTrue(result.headline.contains("API key", ignoreCase = true))
+
+            // Scroll Models list to the OpenRouter provider card and verify missing-key badge, Refresh Models button, and failure banner
+            composeTestRule.onNodeWithTag("models_providers_list")
+                .performScrollToNode(hasTestTag("provider_card_profile_openrouter_blueprint"))
+            composeTestRule.onNodeWithTag("provider_card_profile_openrouter_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("credential_status_profile_openrouter_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("refresh_models_profile_openrouter_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("connection_result_profile_openrouter_blueprint").assertIsDisplayed()
+        } finally {
+            database.close()
+        }
+    }
 }

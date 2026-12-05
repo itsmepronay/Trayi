@@ -42,6 +42,8 @@ object EndpointValidator {
         "x-api-key",
         "api-key",
         "x-goog-api-key",
+        "anthropic-version",
+        "anthropic-beta",
         "host",
         "cookie",
         "set-cookie",
@@ -65,7 +67,7 @@ object EndpointValidator {
     )
 
     private val secretTokenRegex = Regex(
-        pattern = """(sk-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|or-v1-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{8,}|([?&]key=)[A-Za-z0-9_\-]{8,})""",
+        pattern = """(sk-or-v1-[A-Za-z0-9_\-]{12,}|sk-ant-[A-Za-z0-9_\-]{12,}|sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|or-v1-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{8,}|([?&]key=)[A-Za-z0-9_\-]{8,})""",
         option = RegexOption.IGNORE_CASE,
     )
 

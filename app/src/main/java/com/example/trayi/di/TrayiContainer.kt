@@ -3,9 +3,11 @@ package com.example.trayi.di
 import android.content.Context
 import com.example.trayi.ai.contracts.CredentialVault
 import com.example.trayi.ai.contracts.InMemoryDevCredentialVault
+import com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider
 import com.example.trayi.ai.providers.gemini.GeminiProvider
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
 import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
+import com.example.trayi.ai.providers.openrouter.OpenRouterProvider
 import com.example.trayi.ai.registry.ProviderRegistry
 import com.example.trayi.core.security.AndroidKeystoreAesGcmCipher
 import com.example.trayi.core.security.EncryptedCredentialVault
@@ -32,6 +34,14 @@ class TrayiContainer(
                 httpClient = httpClient,
             ),
             GeminiProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
+            AnthropicClaudeProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
+            OpenRouterProvider(
                 credentialVault = credentialVault,
                 httpClient = httpClient,
             ),

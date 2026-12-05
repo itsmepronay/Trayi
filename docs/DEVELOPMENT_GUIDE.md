@@ -58,6 +58,41 @@ gradle :app:lintDebug
    - Tapping **Stop** mid-stream cancels the underlying HTTP call and labels the partial message `STOPPED`.
    - Tapping **Remove Key** deletes the persisted ciphertext from disk and updates the profile immediately.
 
+## 4B. Manual Testing Anthropic Claude With Your Own API Key (Android Studio)
+
+1. Generate an Anthropic API key in the **Anthropic Console** (`https://platform.claude.com/docs/en/manage-claude/api-keys`) under an account with API billing credits (separate from consumer Claude Pro/Max/Team/Enterprise subscriptions).
+2. Launch **Trayi** on an Android emulator (with internet access) or physical Android device.
+3. Open the **Models** tab and locate the built-in **Anthropic Claude** card (`LIVE READY`).
+4. Tap **Configure**:
+   - Confirm **Base URL** is `https://api.anthropic.com`.
+   - Paste your Anthropic API key (`sk-ant-...`) into the masked **API Key** field.
+   - Tap **Validate & Save Profile** (stored encrypted in Android Keystore AES-256-GCM inside `noBackupFilesDir`).
+5. Tap **Test** on the **Anthropic Claude** card to verify `GET /v1/models` connectivity and latency, and confirm your account's live Claude models load into the selectable model chips.
+6. Tap **Refresh Models** to verify live model refresh; then toggle Airplane Mode and tap **Refresh Models** again to confirm previously cached Claude models remain selectable while a sanitized error message is displayed.
+7. Select a discovered Claude model, switch to **Chat** (confirming the `DEV MOCK` banner is gone), and send a multi-turn prompt:
+   - Verify progressive SSE streaming and final token usage display.
+   - Tap **Stop** mid-stream on a long prompt to verify cancellation marks the partial output `STOPPED`.
+   - Force-stop and relaunch Trayi to confirm conversation history, cached Claude models, and encrypted key availability survive restart.
+   - Open **App Inspection → Database Inspector** (`trayi_local.db`) and confirm `provider_profiles` never stores your raw API key or masked preview.
+
+## 4C. Manual Testing OpenRouter With Your Own API Key (Android Studio)
+
+1. Generate an OpenRouter API key (`sk-or-v1-...`) in your **OpenRouter** account (`https://openrouter.ai/keys`). OpenRouter usage is billed per model through your OpenRouter credits separately from consumer AI web subscriptions.
+2. Launch **Trayi** on an Android emulator (with internet access) or physical Android device.
+3. Open the **Models** tab and locate the built-in **OpenRouter** card (`LIVE READY`).
+4. Tap **Configure**:
+   - Confirm **Base URL** is `https://openrouter.ai/api/v1`.
+   - Paste your OpenRouter API key (`sk-or-v1-...`) into the masked **API Key** field.
+   - Optionally add `HTTP-Referer: https://your-site.example` in the **Optional custom headers** field (Trayi sends `X-OpenRouter-Title: Trayi` automatically and omits `HTTP-Referer` unless you configure it).
+   - Tap **Validate & Save Profile** (stored encrypted via Android Keystore AES-256-GCM inside `noBackupFilesDir`).
+5. Tap **Test Connection** on the **OpenRouter** card to verify your key via `GET /api/v1/auth/key` (zero generation cost) and populate live OpenRouter models via `GET /api/v1/models`.
+6. Tap **Refresh Models**, then toggle Airplane Mode and tap **Refresh Models** again to verify previously cached OpenRouter models remain selectable while a sanitized error message is displayed.
+7. Select a discovered OpenRouter model (e.g., `openrouter/auto` or a specific vendor/model ID), switch to **Chat** (confirming the `DEV MOCK` banner is gone), and send a multi-turn prompt:
+   - Verify progressive SSE streaming and token usage display (when returned by the routed upstream provider).
+   - Tap **Stop** mid-stream on a long prompt to verify cancellation marks partial output `STOPPED`.
+   - Force-stop and relaunch Trayi to confirm conversation history, cached OpenRouter models, and encrypted key availability survive restart.
+   - Open **App Inspection → Database Inspector** (`trayi_local.db`) and confirm `provider_profiles` never stores your raw API key or masked preview.
+
 ## 5. Release Signing Checklist (Milestone 6)
 
 - Never commit `.jks` keystores, `STORE_PASSWORD`, `KEY_PASSWORD`, or `.env` secrets to Git.

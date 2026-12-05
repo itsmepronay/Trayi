@@ -47,8 +47,10 @@ class PendingMilestoneAdapter(
     private val targetMilestone: String = when (providerType) {
         ProviderType.OPENAI_COMPATIBLE -> "Milestone 2"
         ProviderType.GEMINI -> "Milestone 4A"
-        ProviderType.OPENAI, ProviderType.ANTHROPIC, ProviderType.OPENROUTER -> "Milestone 4B+"
+        ProviderType.ANTHROPIC -> "Milestone 4B"
+        ProviderType.OPENROUTER -> "Milestone 4C"
         ProviderType.OLLAMA -> "Milestone 5"
+        ProviderType.OPENAI -> "Future milestone"
         ProviderType.DEVELOPMENT_MOCK -> "Milestone 1"
     }
 
@@ -118,7 +120,7 @@ class PendingMilestoneAdapter(
     companion object {
         fun defaultBlueprintModelId(type: ProviderType): String = when (type) {
             ProviderType.OPENAI -> "gpt-4.1-mini"
-            ProviderType.ANTHROPIC -> "claude-sonnet-4"
+            ProviderType.ANTHROPIC -> "claude-sonnet-4-20250514"
             ProviderType.GEMINI -> "gemini-2.5-flash"
             ProviderType.OPENROUTER -> "openrouter/auto"
             ProviderType.OPENAI_COMPATIBLE -> "custom-model"

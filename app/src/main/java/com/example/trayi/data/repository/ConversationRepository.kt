@@ -160,7 +160,7 @@ object DefaultSeedData {
                     content = """
 ### Welcome to Trayi
 
-> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **Google Gemini** or **OpenAI-Compatible (Custom HTTPS)** in **Models** with your own API key to chat over live HTTPS.
+> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **OpenRouter**, **Anthropic Claude**, **Google Gemini**, or **OpenAI-Compatible (Custom HTTPS)** in **Models** with your own API key to chat over live HTTPS.
 
 **What works locally on this device:**
 - Conversations, messages, model catalog, and settings are persisted in local **Room SQLite**.
@@ -168,8 +168,8 @@ object DefaultSeedData {
 - Send `/error rate_limit` or tap **Stop** mid-stream to verify recoverable errors and `STOPPED` / `INCOMPLETE` persistence.
 
 ```kotlin
-// Trayi Milestone 4A — Native Google Gemini + Local Room SQLite + Keystore Vault
-val pillars = listOf("Native Gemini REST/SSE", "Local SQLite History", "Keystore Vault")
+// Trayi Milestone 4C — OpenRouter + Claude + Gemini + Local Room SQLite + Keystore Vault
+val pillars = listOf("OpenRouter SSE", "Native Claude SSE", "Native Gemini SSE", "Keystore Vault")
 ```
                     """.trimIndent(),
                     modelId = "mock/trayi-fast",

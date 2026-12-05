@@ -461,4 +461,302 @@ class TrayiIntegrationTest {
         advanceUntilIdle()
         assertFalse(exported.contains(fakeGeminiKey))
     }
+
+    @Test
+    fun claudeEndToEnd_configureTestDiscoverPreserveCacheOnRefreshFailureStreamAndExportSecretFree() = runTest {
+        val fakeClaudeKey = "sk-ant-api03-FakeIntegrationKey9876543210abcdef"
+        var failModelsRefresh = false
+        val mockHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                assertEquals(fakeClaudeKey, req.header("x-api-key"))
+                assertEquals(null, req.header("Authorization"))
+                assertEquals(
+                    com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider.ANTHROPIC_API_VERSION,
+                    req.header("anthropic-version"),
+                )
+
+                if (req.url.encodedPath.endsWith("/v1/models")) {
+                    if (failModelsRefresh) {
+                        val errBody = """{"type":"error","error":{"type":"overloaded_error","message":"Overloaded with $fakeClaudeKey"}}"""
+                        return@addInterceptor okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(529)
+                            .message("Overloaded")
+                            .header("Content-Type", "application/json")
+                            .body(errBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    val modelsBody = """
+                        {
+                          "data": [
+                            {"id": "claude-opus-4-20250514", "type": "model", "display_name": "Claude Opus 4"},
+                            {"id": "claude-sonnet-4-20250514", "type": "model", "display_name": "Claude Sonnet 4"}
+                          ],
+                          "has_more": false
+                        }
+                    """.trimIndent()
+                    return@addInterceptor okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "application/json")
+                        .body(modelsBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+
+                val sseBody = buildString {
+                    append("event: message_start\n")
+                    append("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":14,\"output_tokens\":1}}}\n\n")
+                    append("event: content_block_start\n")
+                    append("data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+                    append("event: content_block_delta\n")
+                    append("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude \"}}\n\n")
+                    append("event: content_block_delta\n")
+                    append("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"live chat!\"}}\n\n")
+                    append("event: content_block_stop\n")
+                    append("data: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+                    append("event: message_delta\n")
+                    append("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n")
+                    append("event: message_stop\n")
+                    append("data: {\"type\":\"message_stop\"}\n\n")
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream; charset=utf-8")
+                    .body(sseBody.toResponseBody("text/event-stream; charset=utf-8".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val vault = InMemoryDevCredentialVault()
+        val container = TrayiContainer(
+            credentialVault = vault,
+            httpClient = mockHttpClient,
+            providerRegistry = ProviderRegistry(
+                listOf(
+                    DevelopmentMockProvider(0L),
+                    com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider(vault, mockHttpClient, testDispatcher),
+                ),
+            ),
+        )
+        val viewModel = TrayiViewModel(container)
+        advanceUntilIdle()
+
+        val formErr = viewModel.saveProviderProfile(
+            existingId = "profile_anthropic_blueprint",
+            displayName = "Anthropic Claude",
+            providerType = ProviderType.ANTHROPIC,
+            baseUrl = com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider.DEFAULT_BASE_URL,
+            defaultModelId = "claude-sonnet-4-20250514",
+            rawApiKey = fakeClaudeKey,
+            requiresApiKey = true,
+            customHeadersText = "",
+        )
+        assertEquals(null, formErr)
+        advanceUntilIdle()
+
+        viewModel.testProviderConnection("profile_anthropic_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.connectionTestResults["profile_anthropic_blueprint"]?.success == true)
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "claude-opus-4-20250514" })
+
+        // Simulate transient Anthropic overload during manual Refresh Models -> cached models must be preserved
+        failModelsRefresh = true
+        viewModel.refreshProviderModels("profile_anthropic_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "claude-opus-4-20250514" })
+        val snackbar = viewModel.uiState.value.snackbarMessage.orEmpty()
+        assertTrue(snackbar.contains("cached", ignoreCase = true) || snackbar.contains("529") || snackbar.contains("refresh", ignoreCase = true))
+        assertFalse(snackbar.contains(fakeClaudeKey))
+
+        // Live streaming chat on selected Claude model
+        viewModel.startNewConversation()
+        advanceUntilIdle()
+        viewModel.selectModel("profile_anthropic_blueprint", "claude-opus-4-20250514")
+        viewModel.onComposerTextChanged("Hello native Claude")
+        viewModel.sendMessage()
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, conv.messages.size)
+        assertEquals(MessageStatus.COMPLETED, conv.messages[1].status)
+        assertEquals("Claude live chat!", conv.messages[1].content)
+        assertFalse(conv.messages[1].isMockResponse)
+        assertEquals(18, conv.messages[1].usage?.totalTokens)
+
+        var exported = ""
+        viewModel.exportConversationsSecretFreeJson { exported = it }
+        advanceUntilIdle()
+        assertFalse(exported.contains(fakeClaudeKey))
+    }
+
+    @Test
+    fun openRouterEndToEnd_configureTestDiscoverPreserveCacheStreamAndExportSecretFree() = runTest {
+        val fakeOpenRouterKey = "sk-or-v1-FakeIntegrationKey1234567890abcdef123456"
+        var failModelsRefresh = false
+        val mockHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                assertEquals("Bearer $fakeOpenRouterKey", req.header("Authorization"))
+                assertEquals("Trayi", req.header("X-OpenRouter-Title"))
+                assertEquals("https://my-client.example.org", req.header("HTTP-Referer"))
+
+                when {
+                    req.url.encodedPath.endsWith("/auth/key") -> {
+                        val authBody = """{"data":{"label":"sk-or-v1-test...","is_free_tier":false}}"""
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "application/json")
+                            .body(authBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.url.encodedPath.endsWith("/models") -> {
+                        if (failModelsRefresh) {
+                            val errBody = """{"error":{"code":503,"message":"No upstream provider available for $fakeOpenRouterKey"}}"""
+                            okhttp3.Response.Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(503)
+                                .message("Service Unavailable")
+                                .header("Content-Type", "application/json")
+                                .body(errBody.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            val modelsBody = """
+                                {
+                                  "data": [
+                                    {
+                                      "id": "anthropic/claude-3.5-sonnet",
+                                      "name": "Anthropic: Claude 3.5 Sonnet",
+                                      "context_length": 200000,
+                                      "architecture": {"input_modalities": ["text", "image"]},
+                                      "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+                                      "supported_parameters": ["tools", "temperature"]
+                                    },
+                                    {
+                                      "id": "openai/gpt-4o-mini",
+                                      "name": "OpenAI: GPT-4o Mini",
+                                      "context_length": 128000,
+                                      "architecture": {"input_modalities": ["text"]},
+                                      "pricing": {"prompt": "0.00000015", "completion": "0.0000006"},
+                                      "supported_parameters": ["temperature"]
+                                    }
+                                  ]
+                                }
+                            """.trimIndent()
+                            okhttp3.Response.Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .header("Content-Type", "application/json")
+                                .body(modelsBody.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                    }
+                    else -> {
+                        val sseBody = buildString {
+                            append(": OPENROUTER PROCESSING\n\n")
+                            append("data: {\"choices\":[{\"delta\":{\"content\":\"OpenRouter \"}}]}\n\n")
+                            append("data: {\"choices\":[{\"delta\":{\"content\":\"routed chat!\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+                            append("data: [DONE]\n\n")
+                        }
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "text/event-stream; charset=utf-8")
+                            .body(sseBody.toResponseBody("text/event-stream; charset=utf-8".toMediaType()))
+                            .build()
+                    }
+                }
+            }
+            .build()
+
+        val vault = InMemoryDevCredentialVault()
+        val container = TrayiContainer(
+            credentialVault = vault,
+            httpClient = mockHttpClient,
+            providerRegistry = ProviderRegistry(
+                listOf(
+                    DevelopmentMockProvider(0L),
+                    com.example.trayi.ai.providers.openrouter.OpenRouterProvider(vault, mockHttpClient, testDispatcher),
+                ),
+            ),
+        )
+        val viewModel = TrayiViewModel(container)
+        advanceUntilIdle()
+
+        val formErr = viewModel.saveProviderProfile(
+            existingId = "profile_openrouter_blueprint",
+            displayName = "OpenRouter",
+            providerType = ProviderType.OPENROUTER,
+            baseUrl = com.example.trayi.ai.providers.openrouter.OpenRouterProvider.DEFAULT_BASE_URL,
+            defaultModelId = "openrouter/auto",
+            rawApiKey = fakeOpenRouterKey,
+            requiresApiKey = true,
+            customHeadersText = "HTTP-Referer: https://my-client.example.org",
+        )
+        assertEquals(null, formErr)
+        advanceUntilIdle()
+
+        // 1. Test connection succeeds and discovers models
+        viewModel.testProviderConnection("profile_openrouter_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.connectionTestResults["profile_openrouter_blueprint"]?.success == true)
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "anthropic/claude-3.5-sonnet" })
+
+        // 2. Transient model refresh failure preserves previously cached models & never leaks secret
+        failModelsRefresh = true
+        viewModel.refreshProviderModels("profile_openrouter_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "anthropic/claude-3.5-sonnet" })
+        val snackbar = viewModel.uiState.value.snackbarMessage.orEmpty()
+        assertTrue(snackbar.contains("cached", ignoreCase = true))
+        assertFalse(snackbar.contains(fakeOpenRouterKey))
+
+        // 3. Test connection while /models fails still succeeds on /auth/key, reports skipped refresh, and preserves cache
+        viewModel.testProviderConnection("profile_openrouter_blueprint")
+        advanceUntilIdle()
+        val partialResult = viewModel.uiState.value.connectionTestResults["profile_openrouter_blueprint"]!!
+        assertTrue(partialResult.success)
+        assertTrue(partialResult.detail.contains("Model refresh skipped", ignoreCase = true))
+        assertFalse(partialResult.detail.contains(fakeOpenRouterKey))
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "anthropic/claude-3.5-sonnet" })
+
+        // 4. Live streaming chat on selected OpenRouter model
+        viewModel.startNewConversation()
+        advanceUntilIdle()
+        viewModel.selectModel("profile_openrouter_blueprint", "anthropic/claude-3.5-sonnet")
+        viewModel.onComposerTextChanged("Hello OpenRouter")
+        viewModel.sendMessage()
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, conv.messages.size)
+        assertEquals(MessageStatus.COMPLETED, conv.messages[1].status)
+        assertEquals("OpenRouter routed chat!", conv.messages[1].content)
+        assertFalse(conv.messages[1].isMockResponse)
+        assertEquals(15, conv.messages[1].usage?.totalTokens)
+
+        // 5. Secret-free export never contains OpenRouter API key
+        var exported = ""
+        viewModel.exportConversationsSecretFreeJson { exported = it }
+        advanceUntilIdle()
+        assertFalse(exported.contains(fakeOpenRouterKey))
+    }
 }

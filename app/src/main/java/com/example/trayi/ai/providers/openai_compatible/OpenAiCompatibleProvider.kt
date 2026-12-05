@@ -7,8 +7,6 @@ import com.example.trayi.ai.contracts.ConnectionTestResult
 import com.example.trayi.ai.contracts.CredentialRetrievalResult
 import com.example.trayi.ai.contracts.CredentialVault
 import com.example.trayi.ai.contracts.GenerationConfig
-import com.example.trayi.ai.contracts.MessageRole
-import com.example.trayi.ai.contracts.MessageStatus
 import com.example.trayi.ai.contracts.ModelCapabilities
 import com.example.trayi.ai.contracts.ModelInfo
 import com.example.trayi.ai.contracts.ProviderError
@@ -19,7 +17,6 @@ import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
 import com.squareup.moshi.JsonReader
-import com.squareup.moshi.JsonWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +35,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSource
-import java.io.EOFException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
@@ -340,49 +336,13 @@ class OpenAiCompatibleProvider(
         initialRequest: Request,
         profile: ProviderProfile,
         activeCallRef: AtomicReference<Call?>,
-    ): Response {
-        var currentRequest = initialRequest
-        var hopCount = 0
-
-        while (true) {
-            val call = httpClient.newCall(currentRequest)
-            activeCallRef.set(call)
-            val response = call.execute()
-
-            if (response.code !in REDIRECT_STATUS_CODES) {
-                return response
-            }
-
-            val location = response.header("Location")
-            val statusCode = response.code
-            response.close()
-
-            hopCount++
-            if (hopCount > MAX_REDIRECT_HOPS) {
-                throw ProviderError.InvalidEndpointConfig(
-                    "Endpoint exceeded the maximum of $MAX_REDIRECT_HOPS redirects.",
-                )
-            }
-
-            val redirectCheck = EndpointValidator.validateRedirectTarget(
-                originalUrl = currentRequest.url.toString(),
-                locationHeader = location,
-                providerType = profile.providerType,
-            )
-            if (!redirectCheck.allowed || redirectCheck.resolvedUrl == null) {
-                throw ProviderError.InvalidEndpointConfig(
-                    redirectCheck.rejectionReason
-                        ?: "Blocked unsafe redirect to protect credentials.",
-                )
-            }
-
-            val nextBuilder = currentRequest.newBuilder().url(redirectCheck.resolvedUrl)
-            if (statusCode == 303) {
-                nextBuilder.get()
-            }
-            currentRequest = nextBuilder.build()
-        }
-    }
+    ): Response = OpenAiStyleTransportSupport.executeWithSafeRedirects(
+        httpClient = httpClient,
+        initialRequest = initialRequest,
+        profile = profile,
+        activeCallRef = activeCallRef,
+        maxRedirectHops = MAX_REDIRECT_HOPS,
+    )
 
     private suspend fun parseSseStream(
         source: BufferedSource,
@@ -845,44 +805,12 @@ class OpenAiCompatibleProvider(
         modelId: String,
         messages: List<ChatMessage>,
         config: GenerationConfig,
-    ): String {
-        val buffer = Buffer()
-        JsonWriter.of(buffer).use { writer ->
-            writer.beginObject()
-            writer.name("model").value(modelId)
-            writer.name("stream").value(true)
-            config.temperature?.let { writer.name("temperature").value(it.toDouble()) }
-            config.maxOutputTokens?.let { writer.name("max_tokens").value(it) }
-            writer.name("messages")
-            writer.beginArray()
-
-            if (!config.systemPrompt.isNullOrBlank()) {
-                writer.beginObject()
-                writer.name("role").value("system")
-                writer.name("content").value(config.systemPrompt)
-                writer.endObject()
-            }
-
-            messages
-                .filter { it.content.isNotBlank() && it.status == MessageStatus.COMPLETED }
-                .forEach { msg ->
-                    writer.beginObject()
-                    writer.name("role").value(
-                        when (msg.role) {
-                            MessageRole.SYSTEM -> "system"
-                            MessageRole.USER -> "user"
-                            MessageRole.ASSISTANT -> "assistant"
-                        },
-                    )
-                    writer.name("content").value(msg.content)
-                    writer.endObject()
-                }
-
-            writer.endArray()
-            writer.endObject()
-        }
-        return buffer.readUtf8()
-    }
+    ): String = OpenAiStyleTransportSupport.buildChatCompletionsRequestJson(
+        modelId = modelId,
+        messages = messages,
+        config = config,
+        stream = true,
+    )
 
     private fun buildChatCompletionsUrl(normalizedBaseUrl: String): String {
         return if (normalizedBaseUrl.endsWith("/chat/completions", ignoreCase = true)) {
@@ -919,7 +847,6 @@ class OpenAiCompatibleProvider(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private const val MAX_REDIRECT_HOPS = 3
         private const val MAX_ERROR_BODY_BYTES = 16 * 1024
 

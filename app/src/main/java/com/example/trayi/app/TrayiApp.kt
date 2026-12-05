@@ -230,6 +230,7 @@ fun TrayiApp(
                                 viewModel.showMessage("Switched model to $modelId")
                             },
                             onTestConnection = viewModel::testProviderConnection,
+                            onRefreshModels = viewModel::refreshProviderModels,
                             onSaveProfile = viewModel::saveProviderProfile,
                             onDeleteKey = viewModel::deleteStoredCredential,
                             onDeleteProfile = viewModel::deleteProviderProfile,

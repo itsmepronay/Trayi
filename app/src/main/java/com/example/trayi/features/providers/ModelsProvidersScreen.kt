@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,6 +80,7 @@ fun ModelsProvidersScreen(
     uiState: TrayiUiState,
     onSelectModel: (profileId: String, modelId: String) -> Unit,
     onTestConnection: (profileId: String) -> Unit,
+    onRefreshModels: (profileId: String) -> Unit = {},
     onSaveProfile: (
         existingId: String?,
         displayName: String,
@@ -249,8 +251,10 @@ fun ModelsProvidersScreen(
                     profile = profile,
                     isActiveProfile = profile.id == uiState.selectedProviderProfileId,
                     isTesting = uiState.testingProfileId == profile.id,
+                    isRefreshingModels = uiState.refreshingModelsProfileId == profile.id,
                     testResult = uiState.connectionTestResults[profile.id],
                     onTestConnection = { onTestConnection(profile.id) },
+                    onRefreshModels = { onRefreshModels(profile.id) },
                     onConfigure = { editingProfile = profile },
                     onSelectForChat = {
                         val modelId = profile.defaultModelId.ifBlank {
@@ -340,8 +344,10 @@ private fun ProviderProfileCard(
     profile: ProviderProfile,
     isActiveProfile: Boolean,
     isTesting: Boolean,
+    isRefreshingModels: Boolean,
     testResult: ConnectionTestResult?,
     onTestConnection: () -> Unit,
+    onRefreshModels: () -> Unit,
     onConfigure: () -> Unit,
     onSelectForChat: () -> Unit,
     onDeleteKey: () -> Unit,
@@ -468,8 +474,9 @@ private fun ProviderProfileCard(
                             tint = if (hasKey) trayiColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
+                        val storedPreview = profile.credentialRef?.maskedPreview
                         val credLabel = if (hasKey) {
-                            "Encrypted vault key (${profile.credentialRef?.maskedPreview ?: "••••"})"
+                            "Encrypted vault key (${storedPreview ?: "••••"})"
                         } else {
                             "No API key stored"
                         }
@@ -559,6 +566,25 @@ private fun ProviderProfileCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text("Configure")
+                    }
+                }
+
+                if (!profile.isDevelopmentMock && profile.providerType.isLiveAdapterReady) {
+                    TextButton(
+                        onClick = onRefreshModels,
+                        enabled = !isRefreshingModels,
+                        modifier = Modifier.testTag("refresh_models_${profile.id}"),
+                    ) {
+                        if (isRefreshingModels) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.models_refreshing_models))
+                        } else {
+                            Text(stringResource(R.string.models_refresh_models))
+                        }
                     }
                 }
 
@@ -802,6 +828,8 @@ private fun ProviderConfigSheet(
                     .testTag("provider_name_input"),
             )
 
+            val uriHandler = LocalUriHandler.current
+
             OutlinedTextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it; formError = null },
@@ -814,6 +842,12 @@ private fun ProviderConfigSheet(
                         liveValidation?.securityWarning != null -> Text(liveValidation.securityWarning)
                         selectedType == ProviderType.GEMINI -> Text(
                             "Official Gemini REST URL: https://generativelanguage.googleapis.com/v1beta. HTTPS required; embedded user:pass@ URLs are blocked.",
+                        )
+                        selectedType == ProviderType.ANTHROPIC -> Text(
+                            "Official Anthropic API URL: https://api.anthropic.com (Messages API + Models API). HTTPS required; embedded user:pass@ URLs are blocked.",
+                        )
+                        selectedType == ProviderType.OPENROUTER -> Text(
+                            "Official OpenRouter API URL: https://openrouter.ai/api/v1. HTTPS required; embedded user:pass@ URLs are blocked.",
                         )
                         else -> Text("HTTPS required for remote hosts (e.g., https://api.openai.com/v1). Embedded user:pass@ URLs are blocked.")
                     }
@@ -828,10 +862,17 @@ private fun ProviderConfigSheet(
                 onValueChange = { defaultModelId = it; formError = null },
                 label = { Text(stringResource(R.string.models_model_id_label)) },
                 singleLine = true,
-                supportingText = if (selectedType == ProviderType.GEMINI) {
-                    { Text("Sample model IDs: gemini-2.5-flash, gemini-2.5-pro, gemini-2.0-flash") }
-                } else {
-                    null
+                supportingText = when (selectedType) {
+                    ProviderType.GEMINI -> {
+                        { Text("Sample model IDs: gemini-2.5-flash, gemini-2.5-pro, gemini-2.0-flash") }
+                    }
+                    ProviderType.ANTHROPIC -> {
+                        { Text("Fallback model ID until you save your key and refresh live models from Anthropic's GET /v1/models.") }
+                    }
+                    ProviderType.OPENROUTER -> {
+                        { Text("Fallback model ID (e.g., openrouter/auto) until you save your key and refresh live models from OpenRouter's GET /api/v1/models.") }
+                    }
+                    else -> null
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -869,10 +910,11 @@ private fun ProviderConfigSheet(
                 onValueChange = { apiKey = it; formError = null },
                 label = {
                     Text(
-                        if (selectedType == ProviderType.GEMINI) {
-                            "Google AI Studio API key"
-                        } else {
-                            stringResource(R.string.models_api_key_label)
+                        when (selectedType) {
+                            ProviderType.GEMINI -> "Google AI Studio API key"
+                            ProviderType.ANTHROPIC -> "Anthropic Console API key"
+                            ProviderType.OPENROUTER -> "OpenRouter API key"
+                            else -> stringResource(R.string.models_api_key_label)
                         },
                     )
                 },
@@ -896,10 +938,11 @@ private fun ProviderConfigSheet(
                         "Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-256-GCM" else "credential vault"}. Never stored in SQLite, SharedPreferences, or logs."
                     }
                     Text(
-                        if (selectedType == ProviderType.GEMINI) {
-                            "Sent only via x-goog-api-key header (never in URLs). $baseNote"
-                        } else {
-                            baseNote
+                        when (selectedType) {
+                            ProviderType.GEMINI -> "Sent only via x-goog-api-key header (never in URLs). $baseNote"
+                            ProviderType.ANTHROPIC -> "Sent only via x-api-key header with anthropic-version: 2023-06-01. $baseNote"
+                            ProviderType.OPENROUTER -> "Sent only via Authorization: Bearer header. Trayi sends X-OpenRouter-Title: Trayi; optional HTTP-Referer can be configured below. $baseNote"
+                            else -> baseNote
                         },
                     )
                 },
@@ -934,7 +977,91 @@ private fun ProviderConfigSheet(
                 }
             }
 
-            if (selectedType == ProviderType.OPENAI_COMPATIBLE) {
+            if (selectedType == ProviderType.ANTHROPIC) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("anthropic_setup_guidance"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Create an API key in the Anthropic Console. Claude API access and charges are billed separately from consumer Claude web subscriptions.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    uriHandler.openUri("https://platform.claude.com/docs/en/manage-claude/api-keys")
+                                }
+                            },
+                            modifier = Modifier.testTag("anthropic_docs_link_button"),
+                        ) {
+                            Text("Open Anthropic API Key Docs (platform.claude.com)")
+                        }
+                    }
+                }
+            }
+
+            if (selectedType == ProviderType.OPENROUTER) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("openrouter_setup_guidance"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Create an API key in your OpenRouter account. OpenRouter usage and pricing vary by model and are billed through your OpenRouter credits, separately from consumer AI web subscriptions.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    uriHandler.openUri("https://openrouter.ai/docs/api-reference/overview")
+                                }
+                            },
+                            modifier = Modifier.testTag("openrouter_docs_link_button"),
+                        ) {
+                            Text("Open OpenRouter API Docs (openrouter.ai)")
+                        }
+                    }
+                }
+            }
+
+            if (selectedType == ProviderType.OPENAI_COMPATIBLE || selectedType == ProviderType.OPENROUTER) {
                 OutlinedTextField(
                     value = customHeadersText,
                     onValueChange = { customHeadersText = it; formError = null },
@@ -945,6 +1072,8 @@ private fun ProviderConfigSheet(
                     supportingText = {
                         if (liveHeadersValidation?.isFailure == true) {
                             Text(liveHeadersValidation.exceptionOrNull()?.message ?: "Invalid custom headers.")
+                        } else if (selectedType == ProviderType.OPENROUTER) {
+                            Text("Optional non-secret headers such as HTTP-Referer or a custom X-OpenRouter-Title. Auth, token, key, cookie, and protected transport headers are blocked.")
                         } else {
                             Text("Non-secret headers only. Auth, token, key, cookie, and protected transport headers are blocked from plaintext storage.")
                         }

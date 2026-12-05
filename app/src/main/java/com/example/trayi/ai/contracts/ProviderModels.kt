@@ -26,11 +26,11 @@ enum class ProviderType(
     ),
     ANTHROPIC(
         displayName = "Anthropic Claude",
-        defaultBaseUrl = "https://api.anthropic.com/v1",
+        defaultBaseUrl = "https://api.anthropic.com",
         requiresApiKey = true,
         supportsLocalHttp = false,
-        isLiveAdapterReady = false,
-        billingNote = "Uses native Anthropic Messages API. Billed via Anthropic Console separately from Claude web subscriptions.",
+        isLiveAdapterReady = true,
+        billingNote = "Uses native Anthropic Messages API (x-api-key, anthropic-version: 2023-06-01). API usage is billed via Anthropic Console separately from Claude consumer web subscriptions.",
     ),
     GEMINI(
         displayName = "Google Gemini",
@@ -45,8 +45,8 @@ enum class ProviderType(
         defaultBaseUrl = "https://openrouter.ai/api/v1",
         requiresApiKey = true,
         supportsLocalHttp = false,
-        isLiveAdapterReady = false,
-        billingNote = "Unified gateway across model families. Provider-returned usage metadata is displayed without fabricated cost estimates.",
+        isLiveAdapterReady = true,
+        billingNote = "Uses OpenRouter's Chat Completions & Models API (Authorization: Bearer). Usage is charged separately via your OpenRouter account according to the selected model and applicable pricing.",
     ),
     OPENAI_COMPATIBLE(
         displayName = "OpenAI-Compatible",

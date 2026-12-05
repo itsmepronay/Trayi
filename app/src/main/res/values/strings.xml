@@ -54,9 +54,11 @@
     <string name="models_add_provider">Add Provider</string>
     <string name="models_test_connection">Test Connection</string>
     <string name="models_testing_connection">Testing…</string>
+    <string name="models_refresh_models">Refresh Models</string>
+    <string name="models_refreshing_models">Refreshing…</string>
     <string name="models_byok_notice_title">Bring Your Own Key (BYOK)</string>
     <string name="models_byok_notice_body">Trayi connects directly to the provider you configure. API usage is billed by your provider separately from consumer web subscriptions such as ChatGPT, Claude, or Google AI plans.</string>
-    <string name="models_milestone_notice">Milestone 4A Active: Native Google Gemini and OpenAI-Compatible live HTTPS providers are ready alongside Room SQLite persistence and Android Keystore AES-GCM credential storage.</string>
+    <string name="models_milestone_notice">Milestone 4C Active: OpenRouter, Anthropic Claude, Google Gemini, and OpenAI-Compatible live HTTPS providers are ready alongside Room SQLite persistence and Android Keystore AES-GCM credential storage.</string>
     <string name="models_custom_endpoint_title">Configure Provider Profile</string>
     <string name="models_display_name_label">Display name</string>
     <string name="models_base_url_label">Base URL</string>
