@@ -202,7 +202,9 @@ class TrayiViewModel(
                     }
                 }
 
-                // Refresh catalog entries from adapters and persist into Room model_catalog
+                // Refresh catalog entries from adapters and persist into Room model_catalog;
+                // preserve existing cached Room models for any profile whose live discovery fails offline.
+                val existingCachedModels = _uiState.value.availableModels
                 val discovered = mutableListOf<ModelInfo>()
                 for (profile in hydratedProfiles) {
                     val adapter = container.providerRegistry.resolve(profile)
@@ -211,6 +213,8 @@ class TrayiViewModel(
                         runCatching {
                             container.repository.replaceModelsForProfile(profile.id, models)
                         }
+                    }.onFailure {
+                        discovered.addAll(existingCachedModels.filter { it.providerProfileId == profile.id })
                     }
                 }
 
@@ -633,6 +637,13 @@ class TrayiViewModel(
             _uiState.update { it.copy(testingProfileId = profileId) }
             val adapter = container.providerRegistry.resolve(profile)
             val result = adapter.testConnection(profile)
+            if (result.success) {
+                adapter.discoverModels(profile).onSuccess { refreshedModels ->
+                    runCatching {
+                        container.repository.replaceModelsForProfile(profile.id, refreshedModels)
+                    }
+                }
+            }
             _uiState.update { state ->
                 state.copy(
                     testingProfileId = null,

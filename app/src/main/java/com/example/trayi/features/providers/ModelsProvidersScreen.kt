@@ -430,26 +430,55 @@ private fun ProviderProfileCard(
 
             // Credential reference summary (never displays complete key)
             if (profile.requiresApiKey || profile.credentialRef?.hasStoredSecret == true) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Key,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    val credLabel = if (profile.credentialRef?.hasStoredSecret == true) {
-                        "Encrypted vault key (${profile.credentialRef.maskedPreview ?: "••••"})"
-                    } else {
-                        "No API key stored"
+                val hasKey = profile.credentialRef?.hasStoredSecret == true
+                val isMissingRequiredLiveKey = !hasKey && profile.requiresApiKey && profile.providerType.isLiveAdapterReady
+                if (isMissingRequiredLiveKey) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.testTag("credential_status_${profile.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = "API key missing",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "API key required · Tap Configure to store key in vault",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
                     }
-                    Text(
-                        text = credLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("credential_status_${profile.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = if (hasKey) trayiColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        val credLabel = if (hasKey) {
+                            "Encrypted vault key (${profile.credentialRef?.maskedPreview ?: "••••"})"
+                        } else {
+                            "No API key stored"
+                        }
+                        Text(
+                            text = credLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -783,6 +812,9 @@ private fun ProviderConfigSheet(
                     when {
                         liveValidation?.isValid == false -> Text(liveValidation.errorMessage.orEmpty())
                         liveValidation?.securityWarning != null -> Text(liveValidation.securityWarning)
+                        selectedType == ProviderType.GEMINI -> Text(
+                            "Official Gemini REST URL: https://generativelanguage.googleapis.com/v1beta. HTTPS required; embedded user:pass@ URLs are blocked.",
+                        )
                         else -> Text("HTTPS required for remote hosts (e.g., https://api.openai.com/v1). Embedded user:pass@ URLs are blocked.")
                     }
                 },
@@ -796,6 +828,11 @@ private fun ProviderConfigSheet(
                 onValueChange = { defaultModelId = it; formError = null },
                 label = { Text(stringResource(R.string.models_model_id_label)) },
                 singleLine = true,
+                supportingText = if (selectedType == ProviderType.GEMINI) {
+                    { Text("Sample model IDs: gemini-2.5-flash, gemini-2.5-pro, gemini-2.0-flash") }
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("provider_model_input"),
@@ -830,7 +867,15 @@ private fun ProviderConfigSheet(
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it; formError = null },
-                label = { Text(stringResource(R.string.models_api_key_label)) },
+                label = {
+                    Text(
+                        if (selectedType == ProviderType.GEMINI) {
+                            "Google AI Studio API key"
+                        } else {
+                            stringResource(R.string.models_api_key_label)
+                        },
+                    )
+                },
                 singleLine = true,
                 visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -845,11 +890,16 @@ private fun ProviderConfigSheet(
                     }
                 },
                 supportingText = {
+                    val baseNote = if (existingProfile?.credentialRef?.hasStoredSecret == true) {
+                        "Leave blank to keep stored key (${existingProfile.credentialRef.maskedPreview}). Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-GCM" else "vault"}."
+                    } else {
+                        "Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-256-GCM" else "credential vault"}. Never stored in SQLite, SharedPreferences, or logs."
+                    }
                     Text(
-                        if (existingProfile?.credentialRef?.hasStoredSecret == true) {
-                            "Leave blank to keep stored key (${existingProfile.credentialRef.maskedPreview}). Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-GCM" else "vault"}."
+                        if (selectedType == ProviderType.GEMINI) {
+                            "Sent only via x-goog-api-key header (never in URLs). $baseNote"
                         } else {
-                            "Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-256-GCM" else "credential vault"}. Never stored in SQLite, SharedPreferences, or logs."
+                            baseNote
                         },
                     )
                 },
@@ -857,6 +907,32 @@ private fun ProviderConfigSheet(
                     .fillMaxWidth()
                     .testTag("provider_key_input"),
             )
+
+            if (selectedType == ProviderType.GEMINI) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Generate an API key in Google AI Studio. Gemini API usage is billed separately from Google AI consumer web subscriptions.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             if (selectedType == ProviderType.OPENAI_COMPATIBLE) {
                 OutlinedTextField(
