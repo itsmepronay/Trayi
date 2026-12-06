@@ -50,7 +50,7 @@ class PendingMilestoneAdapter(
         ProviderType.ANTHROPIC -> "Milestone 4B"
         ProviderType.OPENROUTER -> "Milestone 4C"
         ProviderType.OLLAMA -> "Milestone 5"
-        ProviderType.OPENAI -> "Future milestone"
+        ProviderType.OPENAI -> "Milestone 6A"
         ProviderType.DEVELOPMENT_MOCK -> "Milestone 1"
     }
 

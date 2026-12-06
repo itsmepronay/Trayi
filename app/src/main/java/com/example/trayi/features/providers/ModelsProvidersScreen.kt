@@ -1,7 +1,6 @@
 package com.example.trayi.features.providers
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,30 +21,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,7 +44,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -66,18 +52,26 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.trayi.ai.contracts.ConnectionTestResult
-import com.example.trayi.ai.contracts.ModelInfo
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.registry.PendingMilestoneAdapter
 import com.example.trayi.app.TrayiUiState
 import com.example.trayi.core.security.EndpointValidator
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconSize
+import com.example.ui.icons.TrayiIcons
 import com.example.ui.theme.LocalTrayiColors
+
+private enum class ModelsScreenMode {
+    PROVIDERS,
+    SELECT_MODEL,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsProvidersScreen(
     uiState: TrayiUiState,
+    onSelectProvider: (profileId: String) -> Unit = {},
     onSelectModel: (profileId: String, modelId: String) -> Unit,
     onTestConnection: (profileId: String) -> Unit,
     onRefreshModels: (profileId: String) -> Unit = {},
@@ -95,200 +89,259 @@ fun ModelsProvidersScreen(
     onDeleteProfile: (profileId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var screenMode by remember { mutableStateOf(ModelsScreenMode.PROVIDERS) }
+    var focusedCatalogProfileId by remember { mutableStateOf(uiState.selectedProviderProfileId) }
     var editingProfile by remember { mutableStateOf<ProviderProfile?>(null) }
     var deleteProfileTarget by remember { mutableStateOf<ProviderProfile?>(null) }
     var showCreateSheet by remember { mutableStateOf(false) }
+
+    val modelCountsByProfile = remember(uiState.availableModels) {
+        uiState.availableModels.groupingBy { it.providerProfileId }.eachCount()
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp)
-                .testTag("models_providers_list"),
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.models_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Direct BYOK provider routing · No Trayi proxy",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { showCreateSheet = true },
-                        modifier = Modifier.testTag("add_provider_button"),
+        if (screenMode == ModelsScreenMode.PROVIDERS) {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp)
+                    .testTag("models_providers_list"),
+            ) {
+                // Header + Add Provider
+                item(key = "header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.models_add_provider))
-                    }
-                }
-            }
-
-            // Active Model Summary Card
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("active_model_card"),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.models_active_label).uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = uiState.selectedModel?.displayName ?: uiState.selectedModelId,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "${uiState.selectedProfile?.displayName ?: "Provider"} · ${uiState.selectedModelId}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            // Honest BYOK Billing & Encrypted Vault Notice
-            item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.models_byok_notice_title),
-                                style = MaterialTheme.typography.titleSmall,
+                                text = stringResource(R.string.models_title),
+                                style = MaterialTheme.typography.headlineMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                        }
-                        Text(
-                            text = stringResource(R.string.models_byok_notice_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp),
-                            )
                             Text(
-                                text = if (uiState.isHardwareBackedVault) {
-                                    "Vault active: Android Keystore AES-256-GCM encrypted storage."
-                                } else {
-                                    "Vault mode: In-memory test vault (Android Keystore activates on device)."
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "Direct BYOK provider routing · No Trayi proxy",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Text(
-                            text = stringResource(R.string.models_milestone_notice),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        OutlinedButton(
+                            onClick = { showCreateSheet = true },
+                            modifier = Modifier.testTag("add_provider_button"),
+                        ) {
+                            TrayiIcon(
+                                icon = TrayiIcons.Add,
+                                contentDescription = null,
+                                size = TrayiIconSize.Small,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.models_add_provider))
+                        }
                     }
                 }
-            }
 
-            // Configured Providers Section
-            item {
-                Text(
-                    text = stringResource(R.string.models_providers_section),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
+                // Segmented Switch: Provider Management vs Provider-Scoped Model Selection
+                item(key = "mode_switch") {
+                    ModelsModeSegmentedRow(
+                        screenMode = screenMode,
+                        onSelectProviders = { screenMode = ModelsScreenMode.PROVIDERS },
+                        onSelectModel = {
+                            focusedCatalogProfileId = uiState.selectedProviderProfileId
+                            screenMode = ModelsScreenMode.SELECT_MODEL
+                        },
+                    )
+                }
 
-            items(uiState.providerProfiles, key = { it.id }) { profile ->
-                ProviderProfileCard(
-                    profile = profile,
-                    isActiveProfile = profile.id == uiState.selectedProviderProfileId,
-                    isTesting = uiState.testingProfileId == profile.id,
-                    isRefreshingModels = uiState.refreshingModelsProfileId == profile.id,
-                    testResult = uiState.connectionTestResults[profile.id],
-                    onTestConnection = { onTestConnection(profile.id) },
-                    onRefreshModels = { onRefreshModels(profile.id) },
-                    onConfigure = { editingProfile = profile },
-                    onSelectForChat = {
-                        val modelId = profile.defaultModelId.ifBlank {
-                            uiState.availableModels.firstOrNull { it.providerProfileId == profile.id }?.id
-                                ?: PendingMilestoneAdapter.defaultBlueprintModelId(profile.providerType)
+                // Active Model Summary Card
+                item(key = "active_model") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_model_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.models_active_label).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = uiState.selectedModel?.displayName ?: uiState.selectedModelId,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${uiState.selectedProfile?.displayName ?: "Provider"} · ${uiState.selectedModelId}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    focusedCatalogProfileId = uiState.selectedProviderProfileId
+                                    screenMode = ModelsScreenMode.SELECT_MODEL
+                                },
+                                modifier = Modifier.testTag("open_model_picker_button"),
+                            ) {
+                                Text(stringResource(R.string.models_change_model))
+                            }
                         }
-                        onSelectModel(profile.id, modelId)
-                    },
-                    onDeleteKey = { onDeleteKey(profile.id) },
-                    onDeleteProfile = { deleteProfileTarget = profile },
+                    }
+                }
+
+                // Honest BYOK Billing & Encrypted Vault Notice
+                item(key = "byok_notice") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TrayiIcon(
+                                    icon = TrayiIcons.Info,
+                                    contentDescription = null,
+                                    size = TrayiIconSize.Small,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = stringResource(R.string.models_byok_notice_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.models_byok_notice_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TrayiIcon(
+                                    icon = TrayiIcons.Lock,
+                                    contentDescription = null,
+                                    size = TrayiIconSize.Compact,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = if (uiState.isHardwareBackedVault) {
+                                        "Vault active: Android Keystore AES-256-GCM encrypted storage."
+                                    } else {
+                                        "Vault mode: In-memory test vault (Android Keystore activates on device)."
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.models_milestone_notice),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                // Configured Providers Section (management only — never dumps all catalogs inline)
+                item(key = "providers_header") {
+                    Text(
+                        text = stringResource(R.string.models_providers_section),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                items(uiState.providerProfiles, key = { it.id }) { profile ->
+                    val cachedCount = modelCountsByProfile[profile.id] ?: 0
+                    ProviderProfileCard(
+                        profile = profile,
+                        cachedModelCount = cachedCount,
+                        isActiveProfile = profile.id == uiState.selectedProviderProfileId,
+                        isTesting = uiState.testingProfileId == profile.id,
+                        isRefreshingModels = uiState.refreshingModelsProfileId == profile.id,
+                        testResult = uiState.connectionTestResults[profile.id],
+                        onTestConnection = { onTestConnection(profile.id) },
+                        onRefreshModels = { onRefreshModels(profile.id) },
+                        onBrowseModels = {
+                            focusedCatalogProfileId = profile.id
+                            screenMode = ModelsScreenMode.SELECT_MODEL
+                        },
+                        onConfigure = { editingProfile = profile },
+                        onSelectForChat = {
+                            onSelectProvider(profile.id)
+                        },
+                        onDeleteKey = { onDeleteKey(profile.id) },
+                        onDeleteProfile = { deleteProfileTarget = profile },
+                    )
+                }
+
+                item(key = "providers_bottom_spacer") { Spacer(Modifier.height(12.dp)) }
+            }
+        } else {
+            // Provider-Scoped Model Selection View (isolated per provider, lazy + searchable/filterable)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    ModelsModeSegmentedRow(
+                        screenMode = screenMode,
+                        onSelectProviders = { screenMode = ModelsScreenMode.PROVIDERS },
+                        onSelectModel = {
+                            focusedCatalogProfileId = uiState.selectedProviderProfileId
+                            screenMode = ModelsScreenMode.SELECT_MODEL
+                        },
+                    )
+                }
+
+                ProviderScopedModelBrowser(
+                    profiles = uiState.providerProfiles,
+                    allModels = uiState.availableModels,
+                    activeProviderProfileId = uiState.selectedProviderProfileId,
+                    activeModelId = uiState.selectedModelId,
+                    initialBrowsedProfileId = focusedCatalogProfileId,
+                    refreshingModelsProfileId = uiState.refreshingModelsProfileId,
+                    modelRefreshErrors = uiState.modelRefreshErrors,
+                    onSelectModel = onSelectModel,
+                    onRefreshModels = onRefreshModels,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("models_scoped_browser"),
                 )
             }
-
-            // Model Catalog Section
-            item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.models_catalog_section),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-
-            items(uiState.availableModels, key = { "${it.providerProfileId}_${it.id}" }) { model ->
-                val isSelected = model.id == uiState.selectedModelId &&
-                    model.providerProfileId == uiState.selectedProviderProfileId
-                ModelCatalogCard(
-                    model = model,
-                    isSelected = isSelected,
-                    onClick = { onSelectModel(model.providerProfileId, model.id) },
-                )
-            }
-
-            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 
@@ -339,15 +392,48 @@ fun ModelsProvidersScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelsModeSegmentedRow(
+    screenMode: ModelsScreenMode,
+    onSelectProviders: () -> Unit,
+    onSelectModel: () -> Unit,
+) {
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("models_mode_segmented_row"),
+    ) {
+        SegmentedButton(
+            selected = screenMode == ModelsScreenMode.PROVIDERS,
+            onClick = onSelectProviders,
+            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            modifier = Modifier.testTag("models_mode_providers"),
+        ) {
+            Text(stringResource(R.string.models_mode_providers))
+        }
+        SegmentedButton(
+            selected = screenMode == ModelsScreenMode.SELECT_MODEL,
+            onClick = onSelectModel,
+            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            modifier = Modifier.testTag("models_mode_select"),
+        ) {
+            Text(stringResource(R.string.models_mode_select))
+        }
+    }
+}
+
 @Composable
 private fun ProviderProfileCard(
     profile: ProviderProfile,
+    cachedModelCount: Int,
     isActiveProfile: Boolean,
     isTesting: Boolean,
     isRefreshingModels: Boolean,
     testResult: ConnectionTestResult?,
     onTestConnection: () -> Unit,
     onRefreshModels: () -> Unit,
+    onBrowseModels: () -> Unit,
     onConfigure: () -> Unit,
     onSelectForChat: () -> Unit,
     onDeleteKey: () -> Unit,
@@ -383,8 +469,8 @@ private fun ProviderProfileCard(
             .testTag("provider_card_${profile.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -396,9 +482,10 @@ private fun ProviderProfileCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Dns,
+                    TrayiIcon(
+                        icon = TrayiIcons.forProviderType(profile.providerType),
                         contentDescription = null,
+                        size = TrayiIconSize.Default,
                         tint = if (profile.isDevelopmentMock) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                     )
                     Column {
@@ -408,7 +495,7 @@ private fun ProviderProfileCard(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = profile.baseUrl.ifBlank { "No URL configured" },
+                            text = profile.baseUrl.ifBlank { "No URL configured · Tap Configure to set endpoint" },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -449,11 +536,11 @@ private fun ProviderProfileCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.WarningAmber,
+                            TrayiIcon(
+                                icon = TrayiIcons.Warning,
                                 contentDescription = "API key missing",
+                                size = TrayiIconSize.Compact,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = "API key required · Tap Configure to store key in vault",
@@ -468,11 +555,11 @@ private fun ProviderProfileCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.testTag("credential_status_${profile.id}"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Key,
+                        TrayiIcon(
+                            icon = TrayiIcons.Key,
                             contentDescription = null,
+                            size = TrayiIconSize.Compact,
                             tint = if (hasKey) trayiColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
                         )
                         val storedPreview = profile.credentialRef?.maskedPreview
                         val credLabel = if (hasKey) {
@@ -510,11 +597,11 @@ private fun ProviderProfileCard(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = if (result.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                        TrayiIcon(
+                            icon = if (result.success) TrayiIcons.Success else TrayiIcons.Error,
                             contentDescription = null,
+                            size = TrayiIconSize.Small,
                             tint = if (result.success) trayiColors.success else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
                         )
                         Column {
                             Text(
@@ -534,8 +621,8 @@ private fun ProviderProfileCard(
 
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 OutlinedButton(
                     onClick = onTestConnection,
@@ -550,6 +637,12 @@ private fun ProviderProfileCard(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.models_testing_connection))
                     } else {
+                        TrayiIcon(
+                            icon = TrayiIcons.NetworkCheck,
+                            contentDescription = null,
+                            size = TrayiIconSize.Compact,
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.models_test_connection))
                     }
                 }
@@ -559,10 +652,10 @@ private fun ProviderProfileCard(
                         onClick = onConfigure,
                         modifier = Modifier.testTag("configure_provider_${profile.id}"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
+                        TrayiIcon(
+                            icon = TrayiIcons.Configure,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            size = TrayiIconSize.Compact,
                         )
                         Spacer(Modifier.width(4.dp))
                         Text("Configure")
@@ -583,9 +676,28 @@ private fun ProviderProfileCard(
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.models_refreshing_models))
                         } else {
+                            TrayiIcon(
+                                icon = TrayiIcons.Refresh,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.models_refresh_models))
                         }
                     }
+                }
+
+                TextButton(
+                    onClick = onBrowseModels,
+                    modifier = Modifier.testTag("browse_models_${profile.id}"),
+                ) {
+                    TrayiIcon(
+                        icon = TrayiIcons.ModelChip,
+                        contentDescription = null,
+                        size = TrayiIconSize.Compact,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (cachedModelCount > 0) "Models ($cachedModelCount)" else "Models")
                 }
 
                 if (!isActiveProfile && profile.providerType.isLiveAdapterReady) {
@@ -602,6 +714,13 @@ private fun ProviderProfileCard(
                         onClick = onDeleteKey,
                         modifier = Modifier.testTag("delete_key_${profile.id}"),
                     ) {
+                        TrayiIcon(
+                            icon = TrayiIcons.KeyOff,
+                            contentDescription = null,
+                            size = TrayiIconSize.Compact,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Text("Remove Key", color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -611,6 +730,13 @@ private fun ProviderProfileCard(
                         onClick = onDeleteProfile,
                         modifier = Modifier.testTag("delete_profile_${profile.id}"),
                     ) {
+                        TrayiIcon(
+                            icon = TrayiIcons.Delete,
+                            contentDescription = null,
+                            size = TrayiIconSize.Compact,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.width(4.dp))
                         Text("Delete Profile", color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -619,113 +745,6 @@ private fun ProviderProfileCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ModelCatalogCard(
-    model: ModelInfo,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag("catalog_model_${model.id}"),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Memory,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column {
-                        Text(
-                            text = model.displayName,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = model.id,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (isSelected) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Active model",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            if (model.description.isNotBlank()) {
-                Text(
-                    text = model.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (model.capabilities.supportsStreaming) CapabilityPill("Streaming")
-                if (model.capabilities.supportsVision) CapabilityPill("Vision")
-                if (model.capabilities.supportsToolCalling) CapabilityPill("Tools")
-                model.capabilities.contextWindowTokens?.let { ctx ->
-                    CapabilityPill("${ctx / 1000}k ctx")
-                }
-                if (model.isDevelopmentMock) CapabilityPill("Simulated")
-                if (!model.isDevelopmentMock && model.providerType.isLiveAdapterReady) {
-                    CapabilityPill(if (model.providerType == ProviderType.OLLAMA) "Ollama Native" else "Live HTTPS")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CapabilityPill(label: String) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -842,6 +861,9 @@ private fun ProviderConfigSheet(
                     when {
                         liveValidation?.isValid == false -> Text(liveValidation.errorMessage.orEmpty())
                         liveValidation?.securityWarning != null -> Text(liveValidation.securityWarning)
+                        selectedType == ProviderType.OPENAI -> Text(
+                            "Official OpenAI API URL: https://api.openai.com/v1 (Chat Completions + Models API). HTTPS required; embedded user:pass@ URLs are blocked.",
+                        )
                         selectedType == ProviderType.GEMINI -> Text(
                             "Official Gemini REST URL: https://generativelanguage.googleapis.com/v1beta. HTTPS required; embedded user:pass@ URLs are blocked.",
                         )
@@ -854,7 +876,7 @@ private fun ProviderConfigSheet(
                         selectedType == ProviderType.OLLAMA -> Text(
                             "Default: http://127.0.0.1:11434 (use http://10.0.2.2:11434 in Android Emulator, http://<host>.local:11434, adb reverse, or an HTTPS reverse proxy on physical devices). Public HTTP is blocked.",
                         )
-                        else -> Text("HTTPS required for remote hosts (e.g., https://api.openai.com/v1). Embedded user:pass@ URLs are blocked.")
+                        else -> Text("For third-party HTTPS OpenAI-compatible servers (e.g., Groq, Together, LiteLLM, vLLM). For official OpenAI accounts, use the native OpenAI provider.")
                     }
                 },
                 modifier = Modifier
@@ -868,6 +890,9 @@ private fun ProviderConfigSheet(
                 label = { Text(stringResource(R.string.models_model_id_label)) },
                 singleLine = true,
                 supportingText = when (selectedType) {
+                    ProviderType.OPENAI -> {
+                        { Text("Fallback model ID (e.g., gpt-4.1-mini, gpt-4o-mini, o4-mini) until you save your key and refresh live models from OpenAI's GET /v1/models.") }
+                    }
                     ProviderType.GEMINI -> {
                         { Text("Sample model IDs: gemini-2.5-flash, gemini-2.5-pro, gemini-2.0-flash") }
                     }
@@ -919,6 +944,7 @@ private fun ProviderConfigSheet(
                 label = {
                     Text(
                         when (selectedType) {
+                            ProviderType.OPENAI -> "OpenAI API key"
                             ProviderType.GEMINI -> "Google AI Studio API key"
                             ProviderType.ANTHROPIC -> "Anthropic Console API key"
                             ProviderType.OPENROUTER -> "OpenRouter API key"
@@ -934,9 +960,10 @@ private fun ProviderConfigSheet(
                         onClick = { showKeyText = !showKeyText },
                         modifier = Modifier.testTag("toggle_key_visibility_button"),
                     ) {
-                        Icon(
-                            imageVector = if (showKeyText) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        TrayiIcon(
+                            icon = if (showKeyText) TrayiIcons.VisibilityOff else TrayiIcons.Visibility,
                             contentDescription = if (showKeyText) "Hide API key" else "Show API key",
+                            size = TrayiIconSize.Medium,
                         )
                     }
                 },
@@ -957,6 +984,7 @@ private fun ProviderConfigSheet(
                     }
                     Text(
                         when (selectedType) {
+                            ProviderType.OPENAI -> "Sent only via Authorization: Bearer header. Optional OpenAI-Organization and OpenAI-Project routing headers can be configured below. $baseNote"
                             ProviderType.GEMINI -> "Sent only via x-goog-api-key header (never in URLs). $baseNote"
                             ProviderType.ANTHROPIC -> "Sent only via x-api-key header with anthropic-version: 2023-06-01. $baseNote"
                             ProviderType.OPENROUTER -> "Sent only via Authorization: Bearer header. Trayi sends X-OpenRouter-Title: Trayi; optional HTTP-Referer can be configured below. $baseNote"
@@ -970,6 +998,54 @@ private fun ProviderConfigSheet(
                     .testTag("provider_key_input"),
             )
 
+            if (selectedType == ProviderType.OPENAI) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("openai_setup_guidance"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            TrayiIcon(
+                                icon = TrayiIcons.Info,
+                                contentDescription = null,
+                                size = TrayiIconSize.Small,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Create an API key at platform.openai.com/api-keys. OpenAI API usage is billed separately from ChatGPT Plus, Team, or Pro consumer subscriptions.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    uriHandler.openUri("https://platform.openai.com/api-keys")
+                                }
+                            },
+                            modifier = Modifier.testTag("openai_keys_link_button"),
+                        ) {
+                            Text("Open OpenAI API Keys (platform.openai.com)")
+                            Spacer(Modifier.width(4.dp))
+                            TrayiIcon(
+                                icon = TrayiIcons.OpenInNew,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (selectedType == ProviderType.GEMINI) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -981,11 +1057,11 @@ private fun ProviderConfigSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
+                        TrayiIcon(
+                            icon = TrayiIcons.Info,
                             contentDescription = null,
+                            size = TrayiIconSize.Small,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
                         )
                         Text(
                             text = "Generate an API key in Google AI Studio. Gemini API usage is billed separately from Google AI consumer web subscriptions.",
@@ -1012,11 +1088,11 @@ private fun ProviderConfigSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
+                            TrayiIcon(
+                                icon = TrayiIcons.Info,
                                 contentDescription = null,
+                                size = TrayiIconSize.Small,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = "Create an API key in the Anthropic Console. Claude API access and charges are billed separately from consumer Claude web subscriptions.",
@@ -1033,6 +1109,12 @@ private fun ProviderConfigSheet(
                             modifier = Modifier.testTag("anthropic_docs_link_button"),
                         ) {
                             Text("Open Anthropic API Key Docs (platform.claude.com)")
+                            Spacer(Modifier.width(4.dp))
+                            TrayiIcon(
+                                icon = TrayiIcons.OpenInNew,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                            )
                         }
                     }
                 }
@@ -1054,11 +1136,11 @@ private fun ProviderConfigSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
+                            TrayiIcon(
+                                icon = TrayiIcons.Info,
                                 contentDescription = null,
+                                size = TrayiIconSize.Small,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = "Create an API key in your OpenRouter account. OpenRouter usage and pricing vary by model and are billed through your OpenRouter credits, separately from consumer AI web subscriptions.",
@@ -1075,12 +1157,19 @@ private fun ProviderConfigSheet(
                             modifier = Modifier.testTag("openrouter_docs_link_button"),
                         ) {
                             Text("Open OpenRouter API Docs (openrouter.ai)")
+                            Spacer(Modifier.width(4.dp))
+                            TrayiIcon(
+                                icon = TrayiIcons.OpenInNew,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                            )
                         }
                     }
                 }
             }
 
-            if (selectedType == ProviderType.OPENAI_COMPATIBLE ||
+            if (selectedType == ProviderType.OPENAI ||
+                selectedType == ProviderType.OPENAI_COMPATIBLE ||
                 selectedType == ProviderType.OPENROUTER ||
                 selectedType == ProviderType.OLLAMA
             ) {
@@ -1094,6 +1183,8 @@ private fun ProviderConfigSheet(
                     supportingText = {
                         if (liveHeadersValidation?.isFailure == true) {
                             Text(liveHeadersValidation.exceptionOrNull()?.message ?: "Invalid custom headers.")
+                        } else if (selectedType == ProviderType.OPENAI) {
+                            Text("Optional non-secret routing headers such as OpenAI-Organization: org-... and OpenAI-Project: proj_... (not treated as secrets). Auth, token, key, cookie, and protected transport headers are blocked.")
                         } else if (selectedType == ProviderType.OPENROUTER) {
                             Text("Optional non-secret headers such as HTTP-Referer or a custom X-OpenRouter-Title. Auth, token, key, cookie, and protected transport headers are blocked.")
                         } else if (selectedType == ProviderType.OLLAMA) {
@@ -1124,11 +1215,11 @@ private fun ProviderConfigSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.WarningAmber,
+                            TrayiIcon(
+                                icon = TrayiIcons.Warning,
                                 contentDescription = null,
+                                size = TrayiIconSize.Small,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.size(18.dp),
                             )
                             Text(
                                 text = stringResource(R.string.models_ollama_local_note),
@@ -1145,6 +1236,12 @@ private fun ProviderConfigSheet(
                             modifier = Modifier.testTag("ollama_docs_link_button"),
                         ) {
                             Text("Open Ollama API Docs (docs.ollama.com)")
+                            Spacer(Modifier.width(4.dp))
+                            TrayiIcon(
+                                icon = TrayiIcons.OpenInNew,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                            )
                         }
                     }
                 }

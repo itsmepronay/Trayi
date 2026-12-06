@@ -1095,4 +1095,116 @@ class RoomTrayiRepositoryTest {
         assertTrue(cachedOllamaModels.any { it.id == "llama3.2:latest" && !it.capabilities.supportsVision })
         assertTrue(cachedOllamaModels.any { it.id == "qwen2.5-coder:7b-instruct-q4_K_M" && !it.capabilities.supportsToolCalling })
     }
+
+    @Test
+    fun openAiProfileVaultIntegration_neverPersistsApiKeyAllowsOrgProjectHeadersAndPreservesCachedModelsAcrossRestart() = runBlocking {
+        val dbName = "trayi_openai_security_${UUID.randomUUID()}.db"
+        val vaultDir = File(context.cacheDir, "vault_openai_${UUID.randomUUID()}").apply { mkdirs() }
+        tempDirs.add(vaultDir)
+
+        val fakeOpenAiKey = "sk-proj-FakeRoomVaultAuditKey9876543210xyz12345"
+        val vault = EncryptedCredentialVault(
+            cipher = JvmTestAesGcmCipher(),
+            backingStore = FileVaultBackingStore(File(vaultDir, "trayi_openai_vault.json")),
+        )
+        val credRef = vault.storeKey("vault_key_profile_openai_blueprint", fakeOpenAiKey.toCharArray())
+
+        val db1 = openFileBackedDatabase(dbName)
+        val repo1 = RoomTrayiRepository(db1)
+        repo1.initialize()
+
+        repo1.upsertProviderProfile(
+            ProviderProfile(
+                id = "profile_openai_blueprint",
+                displayName = "OpenAI",
+                providerType = ProviderType.OPENAI,
+                baseUrl = "https://api.openai.com/v1",
+                credentialRef = credRef,
+                customHeaders = mapOf(
+                    "Authorization" to "Bearer $fakeOpenAiKey",
+                    "OpenAI-Organization" to "org-trayi-room",
+                    "OpenAI-Project" to "proj_trayi_room",
+                ),
+                defaultModelId = "gpt-4.1-mini",
+            ),
+        )
+        repo1.replaceModelsForProfile(
+            "profile_openai_blueprint",
+            listOf(
+                ModelInfo(
+                    id = "gpt-4.1-mini",
+                    providerProfileId = "profile_openai_blueprint",
+                    providerType = ProviderType.OPENAI,
+                    displayName = "gpt-4.1-mini",
+                    description = "Discovered from OpenAI Models API · Owner: system",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = null,
+                    ),
+                ),
+                ModelInfo(
+                    id = "o4-mini",
+                    providerProfileId = "profile_openai_blueprint",
+                    providerType = ProviderType.OPENAI,
+                    displayName = "o4-mini",
+                    description = "Discovered from OpenAI Models API · Owner: system",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = null,
+                    ),
+                ),
+            ),
+        )
+
+        db1.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+        db1.close()
+        openedDatabases.remove(db1)
+
+        // 1. Inspect raw SQLite rows and raw DB/WAL/SHM bytes for zero API key leakage
+        val dbFile = context.getDatabasePath(dbName)
+        assertTrue(dbFile.exists())
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rawDb ->
+            rawDb.rawQuery(
+                "SELECT provider_type, credential_key_alias, custom_headers_json FROM provider_profiles WHERE id = ?",
+                arrayOf("profile_openai_blueprint"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(ProviderType.OPENAI.name, cursor.getString(0))
+                assertEquals("vault_key_profile_openai_blueprint", cursor.getString(1))
+                val headersJson = cursor.getString(2)
+                assertTrue(headersJson.contains("OpenAI-Organization"))
+                assertTrue(headersJson.contains("org-trayi-room"))
+                assertTrue(headersJson.contains("OpenAI-Project"))
+                assertTrue(headersJson.contains("proj_trayi_room"))
+                assertFalse(headersJson.contains("Authorization", ignoreCase = true))
+                assertFalse(headersJson.contains(fakeOpenAiKey))
+            }
+        }
+
+        val relatedFiles = listOf(
+            dbFile,
+            File("${dbFile.absolutePath}-wal"),
+            File("${dbFile.absolutePath}-shm"),
+        ).filter { it.exists() }
+        for (file in relatedFiles) {
+            val content = file.readBytes().toString(Charsets.UTF_8)
+            assertFalse("OpenAI API key leaked into ${file.name}", content.contains(fakeOpenAiKey))
+            assertFalse("OpenAI masked preview leaked into ${file.name}", content.contains(credRef.maskedPreview!!))
+        }
+
+        // 2. Reopen database and confirm cached OpenAI models persist across restart
+        val db2 = openFileBackedDatabase(dbName)
+        val repo2 = RoomTrayiRepository(db2)
+        repo2.initialize()
+        val cachedOpenAiModels = repo2.modelCatalog.first().filter { it.providerProfileId == "profile_openai_blueprint" }
+        assertEquals(2, cachedOpenAiModels.size)
+        assertTrue(cachedOpenAiModels.any { it.id == "gpt-4.1-mini" && !it.capabilities.supportsVision })
+        assertTrue(cachedOpenAiModels.any { it.id == "o4-mini" && !it.capabilities.supportsToolCalling })
+    }
 }

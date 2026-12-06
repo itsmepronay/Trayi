@@ -16,16 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PrivacyTip
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -48,6 +41,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.trayi.app.TrayiUiState
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconResource
+import com.example.ui.icons.TrayiIconSize
+import com.example.ui.icons.TrayiIcons
 import com.example.ui.theme.ThemePreference
 
 @Composable
@@ -116,19 +113,24 @@ fun SettingsScreen(
             item {
                 SettingsSectionCard(title = stringResource(R.string.settings_privacy_section)) {
                     PrivacyBulletRow(
-                        icon = Icons.Outlined.Lock,
+                        icon = TrayiIcons.Lock,
                         title = "Local-first storage · No Trayi account",
                         body = "Conversations and settings stay on your device by default. Android Cloud Auto-Backup and device-to-device data extraction are disabled for sensitive app data.",
                     )
                     PrivacyBulletRow(
-                        icon = Icons.Outlined.PrivacyTip,
+                        icon = TrayiIcons.Policy,
                         title = "Provider data processing disclosure",
                         body = "When you send a prompt to a live external AI provider, your messages are transmitted directly to that provider under its privacy policy and terms. Conversations are not private from the selected AI provider.",
                     )
                     PrivacyBulletRow(
-                        icon = Icons.Outlined.Security,
+                        icon = TrayiIcons.Security,
                         title = "Credential boundary & TLS posture",
                         body = "Raw API keys are never persisted in SQLite, logs, or exports. Remote endpoints require HTTPS, block embedded credentials, and prevent internal-network request leaks.",
+                    )
+                    PrivacyBulletRow(
+                        icon = TrayiIcons.LocalHost,
+                        title = "Local inference support",
+                        body = "Ollama endpoints connect directly to your LAN or host machine without cloud accounts or mandatory API keys. Prefer HTTPS reverse proxies on untrusted networks.",
                     )
                 }
             }
@@ -156,10 +158,10 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.testTag("export_conversations_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
+                            TrayiIcon(
+                                icon = TrayiIcons.Download,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                size = TrayiIconSize.Small,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text("Copy Secret-Free JSON Export")
@@ -185,10 +187,10 @@ fun SettingsScreen(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             modifier = Modifier.testTag("delete_all_conversations_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteForever,
+                            TrayiIcon(
+                                icon = TrayiIcons.DeleteForever,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                size = TrayiIconSize.Small,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.settings_clear_all_title))
@@ -273,7 +275,7 @@ private fun SettingsSectionCard(
 
 @Composable
 private fun PrivacyBulletRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: TrayiIconResource,
     title: String,
     body: String,
 ) {
@@ -281,13 +283,12 @@ private fun PrivacyBulletRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Icon(
-            imageVector = icon,
+        TrayiIcon(
+            icon = icon,
             contentDescription = null,
+            size = TrayiIconSize.Medium,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(20.dp),
+            modifier = Modifier.padding(top = 2.dp),
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(

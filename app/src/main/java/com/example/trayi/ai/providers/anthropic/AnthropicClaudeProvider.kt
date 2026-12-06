@@ -16,6 +16,10 @@ import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
+import com.example.trayi.ai.providers.openai_compatible.OpenAiStyleTransportSupport
+import com.example.trayi.attachments.AttachmentCapabilityResolver
+import com.example.trayi.attachments.ResolvedAttachmentPayload
+import com.example.trayi.attachments.ResolvedMessagePayload
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
@@ -205,20 +209,23 @@ class AnthropicClaudeProvider(
         }
 
         val normalizedModelId = normalizeAndValidateModelId(model.id)
-        validateSupportedMessageParts(messages)
-
-        val payloadJson = buildMessagesRequestJson(
-            modelId = normalizedModelId,
+        val resolvedMessages = AttachmentCapabilityResolver.resolveConversationMessages(
             messages = messages,
+            providerType = ProviderType.ANTHROPIC,
+            model = model,
+        )
+
+        val payloadJson = buildResolvedMessagesRequestJson(
+            modelId = normalizedModelId,
+            resolvedMessages = resolvedMessages,
             config = config,
             stream = true,
         )
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
-        if (payloadBytes.size > EndpointValidator.MAX_REQUEST_BODY_BYTES) {
-            throw ProviderError.InvalidEndpointConfig(
-                "Conversation payload exceeds the ${EndpointValidator.MAX_REQUEST_BODY_BYTES / 1024} KB request limit.",
-            )
-        }
+        OpenAiStyleTransportSupport.enforcePayloadSizeLimit(
+            payloadBytes = payloadBytes,
+            hasBinaryPayloads = resolvedMessages.any { it.hasBinaryPayloads },
+        )
 
         val targetUrl = buildMessagesUrl(urlCheck.normalizedUrl)
         val activeCallRef = AtomicReference<Call?>(null)
@@ -1241,19 +1248,13 @@ class AnthropicClaudeProvider(
             "Discovered from Anthropic Models API."
         }
 
-        // Report only capabilities supported by Trayi's current text chat contract
         return ModelInfo(
             id = cleanId,
             providerProfileId = profile.id,
             providerType = ProviderType.ANTHROPIC,
             displayName = displayName?.trim()?.ifBlank { null } ?: cleanId,
             description = desc,
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-            ),
+            capabilities = capabilitiesForClaudeModel(cleanId),
             isDevelopmentMock = false,
         )
     }
@@ -1272,12 +1273,7 @@ class AnthropicClaudeProvider(
             providerType = ProviderType.ANTHROPIC,
             displayName = configuredId,
             description = "Configured model on ${profile.displayName} (not returned in current Models API page).",
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-            ),
+            capabilities = capabilitiesForClaudeModel(configuredId),
             isDevelopmentMock = false,
         )
         return listOf(configuredEntry) + discovered
@@ -1304,14 +1300,48 @@ class AnthropicClaudeProvider(
         return clean
     }
 
+    private sealed interface AnthropicBlock {
+        data class Text(val text: String) : AnthropicBlock
+        data class Image(val mediaType: String, val base64Data: String) : AnthropicBlock
+        data class DocumentPdf(val base64Data: String) : AnthropicBlock
+    }
+
     private data class AnthropicTurn(
         val role: String,
-        val text: String,
-    )
+        val blocks: List<AnthropicBlock>,
+    ) {
+        val isTextOnly: Boolean
+            get() = blocks.all { it is AnthropicBlock.Text }
+
+        fun combinedText(): String = blocks
+            .filterIsInstance<AnthropicBlock.Text>()
+            .joinToString("\n\n") { it.text }
+    }
 
     internal fun buildMessagesRequestJson(
         modelId: String,
         messages: List<ChatMessage>,
+        config: GenerationConfig,
+        stream: Boolean,
+    ): String {
+        val resolved = messages.map { msg ->
+            ResolvedMessagePayload(
+                message = msg,
+                userText = msg.content,
+                attachments = emptyList(),
+            )
+        }
+        return buildResolvedMessagesRequestJson(
+            modelId = modelId,
+            resolvedMessages = resolved,
+            config = config,
+            stream = stream,
+        )
+    }
+
+    internal fun buildResolvedMessagesRequestJson(
+        modelId: String,
+        resolvedMessages: List<ResolvedMessagePayload>,
         config: GenerationConfig,
         stream: Boolean,
     ): String {
@@ -1321,28 +1351,31 @@ class AnthropicClaudeProvider(
         }
 
         val normalizedTurns = mutableListOf<AnthropicTurn>()
-        for (msg in messages) {
+        for (resolved in resolvedMessages) {
+            val msg = resolved.message
             if (msg.role == MessageRole.ASSISTANT && msg.status != MessageStatus.COMPLETED) {
                 continue
             }
-            val text = msg.content.trim()
-            if (text.isEmpty()) continue
 
-            when (msg.role) {
-                MessageRole.SYSTEM -> systemParts.add(text)
-                MessageRole.USER, MessageRole.ASSISTANT -> {
-                    val mappedRole = if (msg.role == MessageRole.USER) "user" else "assistant"
-                    val previous = normalizedTurns.lastOrNull()
-                    if (previous != null && previous.role == mappedRole) {
-                        // Merge consecutive same-role turns per Anthropic alternating-turn rule
-                        // without discarding any user or assistant content.
-                        normalizedTurns[normalizedTurns.lastIndex] = previous.copy(
-                            text = "${previous.text}\n\n$text",
-                        )
-                    } else {
-                        normalizedTurns.add(AnthropicTurn(mappedRole, text))
-                    }
-                }
+            if (msg.role == MessageRole.SYSTEM) {
+                val text = resolved.userText.trim()
+                if (text.isNotEmpty()) systemParts.add(text)
+                continue
+            }
+
+            val turnBlocks = buildBlocksForResolvedTurn(resolved)
+            if (turnBlocks.isEmpty()) continue
+
+            val mappedRole = if (msg.role == MessageRole.USER) "user" else "assistant"
+            val previous = normalizedTurns.lastOrNull()
+            if (previous != null && previous.role == mappedRole) {
+                // Merge consecutive same-role turns per Anthropic alternating-turn rule
+                // without discarding any user or assistant content.
+                normalizedTurns[normalizedTurns.lastIndex] = previous.copy(
+                    blocks = previous.blocks + turnBlocks,
+                )
+            } else {
+                normalizedTurns.add(AnthropicTurn(mappedRole, turnBlocks))
             }
         }
 
@@ -1353,7 +1386,7 @@ class AnthropicClaudeProvider(
         // Anthropic Messages API requires the first message in `messages` to be role "user".
         // If history starts with an assistant turn, prepend a neutral user anchor rather than discarding context.
         if (normalizedTurns.first().role != "user") {
-            normalizedTurns.add(0, AnthropicTurn("user", "[Prior conversation context]"))
+            normalizedTurns.add(0, AnthropicTurn("user", listOf(AnthropicBlock.Text("[Prior conversation context]"))))
         }
 
         val maxTokens = (config.maxOutputTokens ?: DEFAULT_MAX_TOKENS)
@@ -1379,13 +1412,82 @@ class AnthropicClaudeProvider(
             for (turn in normalizedTurns) {
                 writer.beginObject()
                 writer.name("role").value(turn.role)
-                writer.name("content").value(turn.text)
+                if (turn.isTextOnly) {
+                    writer.name("content").value(turn.combinedText())
+                } else {
+                    writer.name("content")
+                    writer.beginArray()
+                    for (block in turn.blocks) {
+                        when (block) {
+                            is AnthropicBlock.Text -> {
+                                writer.beginObject()
+                                writer.name("type").value("text")
+                                writer.name("text").value(block.text)
+                                writer.endObject()
+                            }
+                            is AnthropicBlock.Image -> {
+                                writer.beginObject()
+                                writer.name("type").value("image")
+                                writer.name("source")
+                                writer.beginObject()
+                                writer.name("type").value("base64")
+                                writer.name("media_type").value(block.mediaType)
+                                writer.name("data").value(block.base64Data)
+                                writer.endObject()
+                                writer.endObject()
+                            }
+                            is AnthropicBlock.DocumentPdf -> {
+                                writer.beginObject()
+                                writer.name("type").value("document")
+                                writer.name("source")
+                                writer.beginObject()
+                                writer.name("type").value("base64")
+                                writer.name("media_type").value("application/pdf")
+                                writer.name("data").value(block.base64Data)
+                                writer.endObject()
+                                writer.endObject()
+                            }
+                        }
+                    }
+                    writer.endArray()
+                }
                 writer.endObject()
             }
             writer.endArray()
             writer.endObject()
         }
         return buffer.readUtf8()
+    }
+
+    private fun buildBlocksForResolvedTurn(resolved: ResolvedMessagePayload): List<AnthropicBlock> {
+        val blocks = mutableListOf<AnthropicBlock>()
+        val trimmedText = resolved.userText.trim()
+        if (trimmedText.isNotEmpty()) {
+            blocks += AnthropicBlock.Text(trimmedText)
+        }
+        for (att in resolved.attachments) {
+            when (att) {
+                is ResolvedAttachmentPayload.TextBlock -> blocks += AnthropicBlock.Text(att.formattedText)
+                is ResolvedAttachmentPayload.HistoricalUnavailableMarker -> blocks += AnthropicBlock.Text(att.markerText)
+                is ResolvedAttachmentPayload.NativeImage -> blocks += AnthropicBlock.Image(att.mimeType, att.base64Data)
+                is ResolvedAttachmentPayload.NativePdf -> blocks += AnthropicBlock.DocumentPdf(att.base64Data)
+                is ResolvedAttachmentPayload.KeyframeImages -> {
+                    if (att.metadataText.isNotBlank()) {
+                        blocks += AnthropicBlock.Text(att.metadataText)
+                    }
+                    for (frame in att.images) {
+                        blocks += AnthropicBlock.Image(frame.mimeType, frame.base64Data)
+                    }
+                }
+                is ResolvedAttachmentPayload.NativeAudio -> {
+                    throw ProviderError.UnsupportedCapability("direct audio binary inputs on Anthropic Claude")
+                }
+                is ResolvedAttachmentPayload.NativeVideo -> {
+                    throw ProviderError.UnsupportedCapability("direct video binary inputs on Anthropic Claude")
+                }
+            }
+        }
+        return blocks
     }
 
     private fun readBoundedLine(source: BufferedSource, maxChars: Int): String? {
@@ -1521,6 +1623,28 @@ class AnthropicClaudeProvider(
         }
 
         /**
+         * Conservative capability mapping for Anthropic Claude model families.
+         * Claude 3 / 3.5 / 3.7 / 4 models natively support vision and PDF document blocks.
+         */
+        internal fun capabilitiesForClaudeModel(modelId: String): ModelCapabilities {
+            val lower = modelId.trim().lowercase()
+            val isMultimodalClaude = lower.startsWith("claude-3") ||
+                lower.startsWith("claude-sonnet-4") ||
+                lower.startsWith("claude-opus-4") ||
+                lower.startsWith("claude-haiku-4") ||
+                lower.startsWith("claude-4")
+            return ModelCapabilities(
+                supportsStreaming = true,
+                supportsVision = isMultimodalClaude,
+                supportsToolCalling = false,
+                supportsSystemPrompt = true,
+                supportsPdfInput = isMultimodalClaude,
+                supportsAudioInput = false,
+                supportsVideoInput = false,
+            )
+        }
+
+        /**
          * Explicit offline/unauthenticated fallback model entry. Clearly states that it
          * is a fallback placeholder and NOT a remotely discovered list from Anthropic.
          */
@@ -1533,12 +1657,7 @@ class AnthropicClaudeProvider(
                     providerType = ProviderType.ANTHROPIC,
                     displayName = fallbackId,
                     description = "Configured fallback model (not remotely discovered). Add your Anthropic API key and tap Refresh Models to load live models.",
-                    capabilities = ModelCapabilities(
-                        supportsStreaming = true,
-                        supportsVision = false,
-                        supportsToolCalling = false,
-                        supportsSystemPrompt = true,
-                    ),
+                    capabilities = capabilitiesForClaudeModel(fallbackId),
                     isDevelopmentMock = false,
                 ),
             )

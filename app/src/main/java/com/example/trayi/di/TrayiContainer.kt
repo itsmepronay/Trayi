@@ -7,9 +7,12 @@ import com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider
 import com.example.trayi.ai.providers.gemini.GeminiProvider
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
 import com.example.trayi.ai.providers.ollama.OllamaProvider
+import com.example.trayi.ai.providers.openai.OpenAiProvider
 import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
 import com.example.trayi.ai.providers.openrouter.OpenRouterProvider
 import com.example.trayi.ai.registry.ProviderRegistry
+import com.example.trayi.attachments.AttachmentProcessingCoordinator
+import com.example.trayi.attachments.AttachmentStorageManager
 import com.example.trayi.core.security.AndroidKeystoreAesGcmCipher
 import com.example.trayi.core.security.EncryptedCredentialVault
 import com.example.trayi.core.security.FileVaultBackingStore
@@ -22,7 +25,7 @@ import java.io.File
 
 /**
  * Simple manual constructor-injection container for Trayi.
- * Keeps UI, orchestration, provider adapters, Room SQLite persistence, and Keystore vault decoupled.
+ * Keeps UI, orchestration, provider adapters, Room SQLite persistence, attachments, and Keystore vault decoupled.
  */
 class TrayiContainer(
     val credentialVault: CredentialVault = InMemoryDevCredentialVault(),
@@ -30,6 +33,10 @@ class TrayiContainer(
     val providerRegistry: ProviderRegistry = ProviderRegistry(
         adapters = listOf(
             DevelopmentMockProvider(),
+            OpenAiProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
             OpenAiCompatibleProvider(
                 credentialVault = credentialVault,
                 httpClient = httpClient,
@@ -53,11 +60,17 @@ class TrayiContainer(
         ),
     ),
     val repository: TrayiRepository = InMemoryTrayiRepository(),
+    val attachmentCoordinator: AttachmentProcessingCoordinator = AttachmentProcessingCoordinator(
+        storageManager = AttachmentStorageManager(
+            File(System.getProperty("java.io.tmpdir"), "trayi_attachments_ephemeral"),
+        ),
+    ),
 ) {
     companion object {
         /**
          * Creates the production Android container using:
          * - EncryptedCredentialVault (Android Keystore AES-256-GCM in `noBackupFilesDir`)
+         * - AttachmentProcessingCoordinator (`noBackupFilesDir/trayi_attachments`, excluded from cloud backup)
          * - RoomTrayiRepository (local SQLite `trayi_local.db` for non-secret data)
          */
         fun forAndroid(appContext: Context): TrayiContainer {
@@ -66,11 +79,16 @@ class TrayiContainer(
                 cipher = AndroidKeystoreAesGcmCipher(),
                 backingStore = FileVaultBackingStore(vaultFile),
             )
+            val coordinator = AttachmentProcessingCoordinator.forAndroid(appContext)
             val database = TrayiDatabase.create(appContext)
-            val roomRepository = RoomTrayiRepository(database)
+            val roomRepository = RoomTrayiRepository(
+                database = database,
+                attachmentStorageManager = coordinator.storageManager,
+            )
             return TrayiContainer(
                 credentialVault = encryptedVault,
                 repository = roomRepository,
+                attachmentCoordinator = coordinator,
             )
         }
     }

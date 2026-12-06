@@ -9,12 +9,41 @@ Users supply their own API credentials and remain responsible for provider API b
 | Provider | Status | Protocol / Auth | Notes |
 | --- | --- | --- | --- |
 | Development Mock | **M1 (Active)** | Local simulated `Flow` | Clearly badged as `DEV MOCK`; supports `/error ...` triggers |
-| OpenAI-Compatible | **M2 (Active — Live HTTPS)** | `POST /chat/completions` (SSE + JSON fallback), `Authorization: Bearer` | Validates HTTPS, custom headers, cross-host redirects; optional keyless mode |
+| OpenAI-Compatible | **M2 (Active — Live HTTPS)** | `POST /chat/completions` (SSE + JSON fallback), `Authorization: Bearer` | Conservative third-party gateway adapter (vLLM, LiteLLM, Groq, Mistral, etc.); validates HTTPS, custom headers, cross-host redirects; optional keyless mode |
 | Google Gemini | **M4A (Active — Live HTTPS)** | Native REST `POST /models/{model}:streamGenerateContent?alt=sse` & `GET /models`, `x-goog-api-key` header | Official Gemini API; never uses `?key=` URL query params; live model discovery + curated fallback |
 | Anthropic Claude | **M4B (Active — Live HTTPS)** | Native Messages API `POST /v1/messages` (SSE + JSON fallback) & `GET /v1/models` (paginated), `x-api-key` + `anthropic-version: 2023-06-01` | Official Claude API; never combines `x-api-key` with `Authorization: Bearer`; no `anthropic-beta` |
 | OpenRouter | **M4C (Active — Live HTTPS)** | Native `POST /api/v1/chat/completions` (SSE + JSON fallback), `GET /api/v1/models`, `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi` | Exact OpenRouter model IDs, pricing summary, mid-stream SSE error handling, cached-model preservation |
 | Ollama | **M5 (Active — Native Local / HTTPS Proxy)** | Native `POST /api/chat` (`application/x-ndjson` stream) & `GET /api/tags`, keyless by default (optional `Authorization: Bearer` for HTTPS proxies) | Connects to reachable Ollama server (not on-device Android inference); preserves exact model tags (`model:tag`) |
-| OpenAI (Native) | Future milestone | Official OpenAI API (`Bearer`) | OpenAI endpoints already work via OpenAI-Compatible or OpenRouter |
+| OpenAI (Native) | **M6A (Active — Live HTTPS)** | Native `POST /v1/chat/completions` (SSE with `stream_options.include_usage` + JSON fallback) & `GET /v1/models`, `Authorization: Bearer` + optional `OpenAI-Organization` / `OpenAI-Project` | Official OpenAI API; reasoning-model parameter adaptation (`max_completion_tokens`, `developer` role), chat-model discovery filtering, cached-model preservation |
+
+## OpenAI Native Provider (Milestone 6A)
+
+### Official API Endpoints, Authentication & Optional Organization / Project Headers
+- **Default Base URL:** `https://api.openai.com/v1` (normalizes `https://api.openai.com`, `/v1`, `/v1/chat/completions`, or `/v1/models` cleanly without duplicating segments)
+- **Streaming Chat Endpoint:** `POST {baseUrl}/chat/completions` (default: `https://api.openai.com/v1/chat/completions`) using OpenAI's official Chat Completions API with `stream: true` and `stream_options: {"include_usage": true}`
+- **Model Discovery & Connection Test Endpoint:** `GET {baseUrl}/models` (default: `https://api.openai.com/v1/models`) — read-only check that verifies API key + optional organization/project access with zero generation charges and returns chat-eligible models available to the user's account
+- **Authentication:** `Authorization: Bearer <user API key>` retrieved exclusively from `EncryptedCredentialVault` (zeroing `CharArray` credentials immediately after header construction)
+- **Optional Non-Secret Routing Headers:** Supports optional `OpenAI-Organization` (e.g., `org-...`) and `OpenAI-Project` (e.g., `proj_...`) headers entered in the non-secret custom headers field. Because these are routing/scoping identifiers rather than secrets, they are validated and stored cleanly alongside other non-secret profile metadata (never leaking API keys).
+- **Official Documentation References:**
+  - [OpenAI API Keys](https://platform.openai.com/api-keys)
+  - [OpenAI Chat Completions API](https://platform.openai.com/docs/api-reference/chat)
+  - [OpenAI Models API (`GET /v1/models`)](https://platform.openai.com/docs/api-reference/models/list)
+
+### Obtaining a User API Key & Billing Distinction
+1. Create an OpenAI API key (`sk-proj-...`) in the **OpenAI Platform** (`https://platform.openai.com/api-keys`) with API billing credits enabled. **OpenAI API usage is billed separately from consumer ChatGPT Plus, Team, or Pro web subscriptions.**
+2. In Trayi, open **Models**, locate the **OpenAI** card (`LIVE READY`), tap **Configure**, and paste your OpenAI API key into the masked **API Key** field. Optionally add `OpenAI-Organization: org-...` or `OpenAI-Project: proj_...` in the non-secret custom headers field.
+3. Tap **Validate & Save Profile** (your API key is encrypted immediately with Android Keystore AES-256-GCM into `noBackupFilesDir`, never stored in Room SQLite).
+4. Tap **Test Connection** to verify your key (and optional org/project headers) via `GET /v1/models` and load your account's chat-eligible models into Room SQLite, or tap **Refresh Models** at any time. If live discovery fails offline or during a transient outage, previously cached OpenAI models remain selectable and a sanitized error message is displayed.
+
+### Model Discovery, Reasoning-Model Compatibility & Error Handling
+- **Non-Brittle Model Discovery:** Calls `GET /v1/models` and excludes models that are clearly non-chat endpoints (embeddings, `dall-e` / `gpt-image` / `chatgpt-image`, `sora`, `whisper` / `tts` / `transcribe` / `audio-preview`, `realtime`, `moderation`, legacy `babbage` / `davinci` / `-instruct` completions) while preserving current, future, and fine-tuned (`ft:...`) chat models sorted newest-first. Because `GET /v1/models` does not return context window sizes or multimodal/tool flags, Trayi does not fabricate those capabilities.
+- **Reasoning-Model Parameter Adaptation:** Uses `max_completion_tokens` when `maxOutputTokens` is configured (supported by both modern GPT and reasoning models). For reasoning model families (`o1*`, `o3*`, `o4*`, and `gpt-5*` excluding `gpt-5-chat*`), omits unsupported `temperature` and maps system prompts to OpenAI's `"developer"` role (or `"user"` for legacy `o1-mini` / `o1-preview` models), while keeping `"system"` and optional `temperature` for standard GPT chat models.
+- **Accurate Streaming Usage & Fallback:** Requests `stream_options: {"include_usage": true}` and reads OpenAI's trailing usage-only SSE chunk (`choices: []` with `usage`), keeping `TokenUsage` null whenever omitted (never fabricating counts). Also supports non-streaming `application/json` fallback, SSE `refusal` text fallback, mid-stream HTTP 200 error payloads, premature EOF recovery (`INCOMPLETE`), and prompt `Call.cancel()` cancellation.
+- **Normalized Errors:** Maps HTTP `400`, `401`, `402`, `403`, `404` (`model_not_found`), `408`, `429` (distinguishing `rate_limit_exceeded` + `Retry-After` from `insufficient_quota` -> `InsufficientCredits`), `504`, `5xx`, timeouts, and network failures with both pattern-based and active-key redaction.
+
+### Supported Features & Current Limitations (Milestone 6A)
+- **Supported:** Multi-turn text chat over official `POST /v1/chat/completions`, system/developer prompts, reasoning-model parameter compatibility, live `GET /v1/models` chat discovery with offline cached-model preservation, SSE streaming with accurate provider-reported token usage, non-streaming JSON fallback, optional `OpenAI-Organization` and `OpenAI-Project` headers, prompt `Call.cancel()` cancellation, and Keystore-encrypted credential storage.
+- **Not Yet Implemented:** OpenAI Responses API (`/v1/responses`), multimodal image/file/audio attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, structured output schemas, and collapsible reasoning summaries.
 
 ## OpenRouter Native Provider (Milestone 4C)
 

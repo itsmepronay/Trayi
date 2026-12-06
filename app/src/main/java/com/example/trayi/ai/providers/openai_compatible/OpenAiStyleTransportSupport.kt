@@ -7,6 +7,8 @@ import com.example.trayi.ai.contracts.MessageRole
 import com.example.trayi.ai.contracts.MessageStatus
 import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
+import com.example.trayi.attachments.ResolvedAttachmentPayload
+import com.example.trayi.attachments.ResolvedMessagePayload
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonWriter
 import okhttp3.Call
@@ -19,8 +21,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Shared transport, bounded I/O, secret-redaction, and OpenAI-style request serialization
- * utilities reused across OpenAI-compatible and OpenRouter providers without coupling
- * vendor-specific error handling, model discovery, or header policies.
+ * utilities reused across OpenAI native, OpenAI-compatible, and OpenRouter providers without
+ * coupling vendor-specific error handling, model discovery, or header policies.
  */
 internal object OpenAiStyleTransportSupport {
 
@@ -32,36 +34,91 @@ internal object OpenAiStyleTransportSupport {
         messages: List<ChatMessage>,
         config: GenerationConfig,
         stream: Boolean = true,
+        includeStreamUsage: Boolean = false,
+        useMaxCompletionTokens: Boolean = false,
+        includeTemperature: Boolean = true,
+        systemRole: String = "system",
+    ): String {
+        val resolved = messages.map { msg ->
+            ResolvedMessagePayload(
+                message = msg,
+                userText = msg.content,
+                attachments = emptyList(),
+            )
+        }
+        return buildResolvedChatCompletionsRequestJson(
+            modelId = modelId,
+            resolvedMessages = resolved,
+            config = config,
+            stream = stream,
+            includeStreamUsage = includeStreamUsage,
+            useMaxCompletionTokens = useMaxCompletionTokens,
+            includeTemperature = includeTemperature,
+            systemRole = systemRole,
+        )
+    }
+
+    fun buildResolvedChatCompletionsRequestJson(
+        modelId: String,
+        resolvedMessages: List<ResolvedMessagePayload>,
+        config: GenerationConfig,
+        stream: Boolean = true,
+        includeStreamUsage: Boolean = false,
+        useMaxCompletionTokens: Boolean = false,
+        includeTemperature: Boolean = true,
+        systemRole: String = "system",
     ): String {
         val buffer = Buffer()
         JsonWriter.of(buffer).use { writer ->
             writer.beginObject()
             writer.name("model").value(modelId)
             writer.name("stream").value(stream)
-            config.temperature?.let { writer.name("temperature").value(it.toDouble()) }
-            config.maxOutputTokens?.let { writer.name("max_tokens").value(it) }
+            if (stream && includeStreamUsage) {
+                writer.name("stream_options")
+                writer.beginObject()
+                writer.name("include_usage").value(true)
+                writer.endObject()
+            }
+            if (includeTemperature) {
+                config.temperature?.let { writer.name("temperature").value(it.toDouble()) }
+            }
+            config.maxOutputTokens?.let { maxTokens ->
+                val tokenFieldName = if (useMaxCompletionTokens) "max_completion_tokens" else "max_tokens"
+                writer.name(tokenFieldName).value(maxTokens)
+            }
             writer.name("messages")
             writer.beginArray()
 
             if (!config.systemPrompt.isNullOrBlank()) {
                 writer.beginObject()
-                writer.name("role").value("system")
+                writer.name("role").value(systemRole)
                 writer.name("content").value(config.systemPrompt.trim())
                 writer.endObject()
             }
 
-            messages
-                .filter { it.content.isNotBlank() && it.status == MessageStatus.COMPLETED }
-                .forEach { msg ->
+            resolvedMessages
+                .filter {
+                    it.message.status == MessageStatus.COMPLETED &&
+                        (it.userText.isNotBlank() || it.attachments.isNotEmpty())
+                }
+                .forEach { resolved ->
                     writer.beginObject()
                     writer.name("role").value(
-                        when (msg.role) {
-                            MessageRole.SYSTEM -> "system"
+                        when (resolved.message.role) {
+                            MessageRole.SYSTEM -> systemRole
                             MessageRole.USER -> "user"
                             MessageRole.ASSISTANT -> "assistant"
                         },
                     )
-                    writer.name("content").value(msg.content)
+                    if (!resolved.hasBinaryPayloads) {
+                        val combinedText = combineTextPayloads(resolved)
+                        writer.name("content").value(combinedText)
+                    } else {
+                        writer.name("content")
+                        writer.beginArray()
+                        writeOpenAiMultimodalParts(writer, resolved)
+                        writer.endArray()
+                    }
                     writer.endObject()
                 }
 
@@ -69,6 +126,111 @@ internal object OpenAiStyleTransportSupport {
             writer.endObject()
         }
         return buffer.readUtf8()
+    }
+
+    private fun combineTextPayloads(resolved: ResolvedMessagePayload): String {
+        val segments = mutableListOf<String>()
+        if (resolved.userText.isNotBlank()) {
+            segments += resolved.userText
+        }
+        for (att in resolved.attachments) {
+            when (att) {
+                is ResolvedAttachmentPayload.TextBlock -> segments += att.formattedText
+                is ResolvedAttachmentPayload.HistoricalUnavailableMarker -> segments += att.markerText
+                else -> Unit
+            }
+        }
+        return segments.joinToString("\n\n")
+    }
+
+    private fun writeOpenAiMultimodalParts(
+        writer: JsonWriter,
+        resolved: ResolvedMessagePayload,
+    ) {
+        if (resolved.userText.isNotBlank()) {
+            writeTextPart(writer, resolved.userText)
+        }
+        for (att in resolved.attachments) {
+            when (att) {
+                is ResolvedAttachmentPayload.TextBlock -> writeTextPart(writer, att.formattedText)
+                is ResolvedAttachmentPayload.HistoricalUnavailableMarker -> writeTextPart(writer, att.markerText)
+                is ResolvedAttachmentPayload.NativeImage -> {
+                    writeImageUrlPart(writer, att.mimeType, att.base64Data)
+                }
+                is ResolvedAttachmentPayload.NativePdf -> {
+                    writer.beginObject()
+                    writer.name("type").value("file")
+                    writer.name("file")
+                    writer.beginObject()
+                    writer.name("filename").value(att.fileName)
+                    writer.name("file_data").value("data:application/pdf;base64,${att.base64Data}")
+                    writer.endObject()
+                    writer.endObject()
+                }
+                is ResolvedAttachmentPayload.NativeAudio -> {
+                    val format = att.openAiAudioFormat
+                        ?: throw ProviderError.UnsupportedCapability(
+                            "audio format ${att.mimeType} on this OpenAI-style endpoint (only WAV and MP3 are supported for input_audio)",
+                        )
+                    writer.beginObject()
+                    writer.name("type").value("input_audio")
+                    writer.name("input_audio")
+                    writer.beginObject()
+                    writer.name("data").value(att.base64Data)
+                    writer.name("format").value(format)
+                    writer.endObject()
+                    writer.endObject()
+                }
+                is ResolvedAttachmentPayload.NativeVideo -> {
+                    throw ProviderError.UnsupportedCapability(
+                        "native video binary payloads on OpenAI-style endpoints",
+                    )
+                }
+                is ResolvedAttachmentPayload.KeyframeImages -> {
+                    if (att.metadataText.isNotBlank()) {
+                        writeTextPart(writer, att.metadataText)
+                    }
+                    for (frame in att.images) {
+                        writeImageUrlPart(writer, frame.mimeType, frame.base64Data)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeTextPart(writer: JsonWriter, text: String) {
+        writer.beginObject()
+        writer.name("type").value("text")
+        writer.name("text").value(text)
+        writer.endObject()
+    }
+
+    private fun writeImageUrlPart(writer: JsonWriter, mimeType: String, base64Data: String) {
+        writer.beginObject()
+        writer.name("type").value("image_url")
+        writer.name("image_url")
+        writer.beginObject()
+        writer.name("url").value("data:$mimeType;base64,$base64Data")
+        writer.endObject()
+        writer.endObject()
+    }
+
+    fun enforcePayloadSizeLimit(payloadBytes: ByteArray, hasBinaryPayloads: Boolean) {
+        val limit = if (hasBinaryPayloads) {
+            EndpointValidator.MAX_MULTIMODAL_REQUEST_BODY_BYTES
+        } else {
+            EndpointValidator.MAX_REQUEST_BODY_BYTES
+        }
+        if (payloadBytes.size > limit) {
+            val label = if (hasBinaryPayloads) {
+                "${limit / (1024 * 1024)} MB multimodal"
+            } else {
+                "${limit / 1024} KB"
+            }
+            throw ProviderError.InvalidEndpointConfig(
+                "Conversation payload exceeds the $label request limit. Remove or shrink attachments and try again.",
+            )
+        }
     }
 
     fun validateNoUnsupportedAttachments(messages: List<ChatMessage>, providerLabel: String) {

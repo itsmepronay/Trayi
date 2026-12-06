@@ -21,8 +21,8 @@ enum class ProviderType(
         defaultBaseUrl = "https://api.openai.com/v1",
         requiresApiKey = true,
         supportsLocalHttp = false,
-        isLiveAdapterReady = false,
-        billingNote = "Requires an OpenAI API key. Billed via OpenAI API platform separately from ChatGPT Plus/Pro subscriptions.",
+        isLiveAdapterReady = true,
+        billingNote = "Uses OpenAI's native Chat Completions & Models API (Authorization: Bearer). API usage is billed via OpenAI Platform separately from ChatGPT Plus/Pro subscriptions.",
     ),
     ANTHROPIC(
         displayName = "Anthropic Claude",
@@ -54,7 +54,7 @@ enum class ProviderType(
         requiresApiKey = true,
         supportsLocalHttp = false,
         isLiveAdapterReady = true,
-        billingNote = "Connects to custom HTTPS OpenAI-compatible servers. Feature parity varies by server implementation.",
+        billingNote = "Connects to third-party or self-hosted HTTPS OpenAI-compatible servers (e.g., Groq, Together, LiteLLM, vLLM). For official OpenAI accounts, use the native OpenAI provider.",
     ),
     OLLAMA(
         displayName = "Ollama",
@@ -92,6 +92,9 @@ data class ModelCapabilities(
     val supportsToolCalling: Boolean = false,
     val supportsSystemPrompt: Boolean = true,
     val contextWindowTokens: Int? = null,
+    val supportsPdfInput: Boolean = false,
+    val supportsAudioInput: Boolean = false,
+    val supportsVideoInput: Boolean = false,
 )
 
 data class ModelInfo(
@@ -125,6 +128,17 @@ sealed interface MessagePart {
         val fileName: String,
         val mimeType: String,
         val sizeBytes: Long,
+        val category: String = "UNSUPPORTED",
+        val managedFilePath: String? = null,
+        val previewFilePath: String? = null,
+        val extractedText: String? = null,
+        val derivedImagePaths: List<String> = emptyList(),
+        val isTruncated: Boolean = false,
+        val truncationNote: String? = null,
+        val pageCount: Int? = null,
+        val durationMs: Long? = null,
+        val deliverySummary: String? = null,
+        val isManagedFileAvailable: Boolean = true,
     ) : MessagePart
 }
 

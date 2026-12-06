@@ -14,6 +14,7 @@ import com.squareup.moshi.JsonWriter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import okio.Buffer
 import java.util.UUID
@@ -30,6 +31,8 @@ interface TrayiRepository {
     val providerProfiles: Flow<List<ProviderProfile>>
     val modelCatalog: Flow<List<ModelInfo>>
     val appSettings: Flow<AppSettings>
+
+    fun observeModelsForProfile(profileId: String): Flow<List<ModelInfo>>
 
     /**
      * Initializes local storage on startup: seeds initial defaults if empty and
@@ -91,7 +94,15 @@ interface TrayiRepository {
 
 object DefaultSeedData {
     fun initialProfiles(now: Long = System.currentTimeMillis()): List<ProviderProfile> = listOf(
-        DevelopmentMockProvider.defaultProfile().copy(createdAtEpochMs = now - 600L),
+        DevelopmentMockProvider.defaultProfile().copy(createdAtEpochMs = now - 650L),
+        ProviderProfile(
+            id = "profile_openai_blueprint",
+            displayName = "OpenAI",
+            providerType = ProviderType.OPENAI,
+            baseUrl = ProviderType.OPENAI.defaultBaseUrl,
+            defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.OPENAI),
+            createdAtEpochMs = now - 600L,
+        ),
         ProviderProfile(
             id = "profile_gemini_blueprint",
             displayName = "Google Gemini",
@@ -101,29 +112,12 @@ object DefaultSeedData {
             createdAtEpochMs = now - 550L,
         ),
         ProviderProfile(
-            id = "profile_openai_compatible_default",
-            displayName = "OpenAI-Compatible (Custom HTTPS)",
-            providerType = ProviderType.OPENAI_COMPATIBLE,
-            baseUrl = "https://api.openai.com/v1",
-            defaultModelId = "gpt-4o-mini",
-            requiresApiKey = true,
-            createdAtEpochMs = now - 500L,
-        ),
-        ProviderProfile(
-            id = "profile_openai_blueprint",
-            displayName = "OpenAI",
-            providerType = ProviderType.OPENAI,
-            baseUrl = ProviderType.OPENAI.defaultBaseUrl,
-            defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.OPENAI),
-            createdAtEpochMs = now - 400L,
-        ),
-        ProviderProfile(
             id = "profile_anthropic_blueprint",
             displayName = "Anthropic Claude",
             providerType = ProviderType.ANTHROPIC,
             baseUrl = ProviderType.ANTHROPIC.defaultBaseUrl,
             defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.ANTHROPIC),
-            createdAtEpochMs = now - 300L,
+            createdAtEpochMs = now - 400L,
         ),
         ProviderProfile(
             id = "profile_openrouter_blueprint",
@@ -131,7 +125,7 @@ object DefaultSeedData {
             providerType = ProviderType.OPENROUTER,
             baseUrl = ProviderType.OPENROUTER.defaultBaseUrl,
             defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.OPENROUTER),
-            createdAtEpochMs = now - 100L,
+            createdAtEpochMs = now - 300L,
         ),
         ProviderProfile(
             id = "profile_ollama_blueprint",
@@ -139,7 +133,16 @@ object DefaultSeedData {
             providerType = ProviderType.OLLAMA,
             baseUrl = ProviderType.OLLAMA.defaultBaseUrl,
             defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.OLLAMA),
-            createdAtEpochMs = now,
+            createdAtEpochMs = now - 200L,
+        ),
+        ProviderProfile(
+            id = "profile_openai_compatible_default",
+            displayName = "Custom OpenAI-Compatible (HTTPS)",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderType.OPENAI_COMPATIBLE.defaultBaseUrl,
+            defaultModelId = PendingMilestoneAdapter.defaultBlueprintModelId(ProviderType.OPENAI_COMPATIBLE),
+            requiresApiKey = true,
+            createdAtEpochMs = now - 100L,
         ),
     )
 
@@ -160,7 +163,7 @@ object DefaultSeedData {
                     content = """
 ### Welcome to Trayi
 
-> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **Ollama** (local/LAN/HTTPS proxy), **OpenRouter**, **Anthropic Claude**, **Google Gemini**, or **OpenAI-Compatible (Custom HTTPS)** in **Models** to chat live.
+> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **OpenAI**, **Google Gemini**, **Anthropic Claude**, **OpenRouter**, **Ollama** (local/LAN/HTTPS proxy), or a **Custom OpenAI-Compatible (HTTPS)** server in **Models** to chat live.
 
 **What works locally on this device:**
 - Conversations, messages, model catalog, and settings are persisted in local **Room SQLite**.
@@ -168,8 +171,8 @@ object DefaultSeedData {
 - Send `/error rate_limit` or tap **Stop** mid-stream to verify recoverable errors and `STOPPED` / `INCOMPLETE` persistence.
 
 ```kotlin
-// Trayi Milestone 5 — Native Ollama + OpenRouter + Claude + Gemini + Local Room SQLite
-val pillars = listOf("Ollama NDJSON", "OpenRouter SSE", "Native Claude SSE", "Native Gemini SSE")
+// Trayi Milestone 6A — Native OpenAI + Gemini + Claude + OpenRouter + Ollama + Local Room SQLite
+val pillars = listOf("Native OpenAI SSE", "Native Gemini SSE", "Native Claude SSE", "OpenRouter SSE", "Ollama NDJSON")
 ```
                     """.trimIndent(),
                     modelId = "mock/trayi-fast",
@@ -188,7 +191,7 @@ val pillars = listOf("Ollama NDJSON", "OpenRouter SSE", "Native Claude SSE", "Na
             writer.indent = "  "
             writer.beginObject()
             writer.name("app").value("Trayi")
-            writer.name("schemaVersion").value(1)
+            writer.name("schemaVersion").value(2)
             writer.name("containsSecrets").value(false)
             writer.name("conversations")
             writer.beginArray()
@@ -207,6 +210,24 @@ val pillars = listOf("Ollama NDJSON", "OpenRouter SSE", "Native Claude SSE", "Na
                     writer.name("status").value(msg.status.name.lowercase())
                     writer.name("isMockResponse").value(msg.isMockResponse)
                     writer.name("content").value(msg.content)
+                    val attachments = msg.parts.filterIsInstance<com.example.trayi.ai.contracts.MessagePart.AttachmentRef>()
+                    if (attachments.isNotEmpty()) {
+                        writer.name("attachments")
+                        writer.beginArray()
+                        for (att in attachments) {
+                            writer.beginObject()
+                            writer.name("fileName").value(att.fileName)
+                            writer.name("mimeType").value(att.mimeType)
+                            writer.name("category").value(att.category)
+                            writer.name("sizeBytes").value(att.sizeBytes)
+                            att.pageCount?.let { writer.name("pageCount").value(it) }
+                            att.durationMs?.let { writer.name("durationMs").value(it) }
+                            writer.name("isTruncated").value(att.isTruncated)
+                            att.deliverySummary?.let { writer.name("deliverySummary").value(it) }
+                            writer.endObject()
+                        }
+                        writer.endArray()
+                    }
                     writer.name("createdAtEpochMs").value(msg.createdAtEpochMs)
                     writer.endObject()
                 }
@@ -236,6 +257,9 @@ class InMemoryTrayiRepository : TrayiRepository {
 
     private val _appSettings = MutableStateFlow(AppSettings())
     override val appSettings: Flow<AppSettings> = _appSettings.asStateFlow()
+
+    override fun observeModelsForProfile(profileId: String): Flow<List<ModelInfo>> =
+        _modelCatalog.map { all -> all.filter { it.providerProfileId == profileId } }
 
     override suspend fun initialize() = Unit
 
@@ -393,8 +417,13 @@ class InMemoryTrayiRepository : TrayiRepository {
     }
 
     override suspend fun replaceModelsForProfile(profileId: String, models: List<ModelInfo>) {
+        val profile = _providerProfiles.value.firstOrNull { it.id == profileId } ?: return
+        val scoped = models
+            .filter { it.providerProfileId == profileId && it.id.isNotBlank() }
+            .distinctBy { it.id }
+            .map { it.copy(providerProfileId = profileId, providerType = profile.providerType) }
         _modelCatalog.update { current ->
-            current.filterNot { it.providerProfileId == profileId } + models
+            current.filterNot { it.providerProfileId == profileId } + scoped
         }
     }
 

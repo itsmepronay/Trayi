@@ -120,7 +120,26 @@ gradle :app:lintDebug
      - Tap **Stop** mid-stream to verify OkHttp cancellation marks the partial output `STOPPED`.
      - Force-stop and relaunch Trayi to confirm conversation history and cached Ollama models persist in Room SQLite without hanging on startup if Ollama is offline.
 
-## 5. Release Signing Checklist (Milestone 6)
+## 4E. Manual Testing Native OpenAI With Your Own API Key (Physical Device / Emulator)
+
+1. Generate an OpenAI API key (`sk-proj-...`) in the **OpenAI Platform** (`https://platform.openai.com/api-keys`) under an account with API billing credits enabled (OpenAI API billing is separate from consumer ChatGPT Plus/Team/Pro subscriptions).
+2. Launch **Trayi** on a physical Android device or Android emulator with internet access.
+3. Open the **Models** tab and locate the built-in **OpenAI** card (`LIVE READY`, distinct from **Custom OpenAI-Compatible (HTTPS)** for third-party servers).
+4. Tap **Configure**:
+   - Confirm **Base URL** is `https://api.openai.com/v1` and **Default model ID** is `gpt-4.1-mini` (or another OpenAI chat model enabled on your account).
+   - Paste your OpenAI API key (`sk-proj-...`) into the masked **API Key** field.
+   - Optionally add `OpenAI-Organization: org-...` and/or `OpenAI-Project: proj_...` in the **Optional custom headers** field if your account requires organization or project scoping.
+   - Tap **Validate & Save Profile** (encrypted immediately with Android Keystore AES-256-GCM inside `noBackupFilesDir`, never stored in Room SQLite).
+5. Tap **Test Connection** on the **OpenAI** card to verify your key and optional org/project headers via `GET /v1/models` (zero generation charges) and populate your account's chat-eligible OpenAI models into Room SQLite.
+6. Tap **Refresh Models**, verify non-chat models (embeddings, `dall-e`, `whisper`, `tts`, `moderation`) are excluded, then toggle Airplane Mode and tap **Refresh Models** again to confirm previously cached OpenAI models remain selectable while a sanitized error message is shown.
+7. Re-enable networking, select a discovered OpenAI model (test both a standard model like `gpt-4.1-mini` or `gpt-4o-mini` and, if available on your account, a reasoning model like `o4-mini` or `o3-mini`), switch to **Chat** (confirming the `DEV MOCK` banner is gone), and send a multi-turn prompt:
+   - Verify progressive SSE streaming and accurate provider-reported prompt/completion/total token usage on completion.
+   - Tap **Stop** mid-stream on a long prompt to verify OkHttp `Call.cancel()` marks the partial output `STOPPED`.
+   - Force-stop and relaunch Trayi to confirm conversation history, cached OpenAI models, optional org/project headers, and encrypted key availability persist across restart.
+   - Open **App Inspection → Database Inspector** (`trayi_local.db`) and confirm `provider_profiles` stores only `credential_key_alias` and non-secret metadata (such as `OpenAI-Organization`/`OpenAI-Project`), never your raw API key or masked preview.
+   - Test **Remove Key** and confirm the ciphertext is erased and subsequent sends fail cleanly with a missing-key prompt.
+
+## 5. Release Signing Checklist (Milestone 6B)
 
 - Never commit `.jks` keystores, `STORE_PASSWORD`, `KEY_PASSWORD`, or `.env` secrets to Git.
 - Provide `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` via CI secrets or local environment variables when building `:app:bundleRelease` or `:app:assembleRelease`.

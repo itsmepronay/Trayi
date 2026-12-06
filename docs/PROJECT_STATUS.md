@@ -47,6 +47,28 @@
 - **Arbitrary LAN IP Cleartext on Android 9+:** Because Android's `network_security_config.xml` cannot express CIDR ranges like `192.168.0.0/16` without weakening global cleartext protection, connecting to an arbitrary literal LAN IP over unencrypted HTTP is blocked by Android; use an HTTPS reverse proxy/Tailscale Serve, an mDNS `.local` hostname, or `adb reverse`.
 - **Out-of-Scope Ollama Features:** Model pulling/downloading/deleting from Trayi, multimodal attachments, tool calling, on-device Android model inference, and DNS-pinning SSRF resolution remain outside Milestone 5.
 
-## Recommended Next Increment: Milestone 6 — Release Hardening & Polish
-1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 5 live providers (Ollama, OpenRouter, Claude, Gemini, OpenAI-Compatible).
+## Milestone 6A — Native OpenAI Provider Implementation (Complete)
+
+### Completed Work
+- **Native OpenAI Adapter (`OpenAiProvider`):**
+  - Implemented `com.example.trayi.ai.providers.openai.OpenAiProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`, setting `ProviderType.OPENAI.isLiveAdapterReady = true`.
+  - Connects directly to OpenAI's official Chat Completions API (`POST https://api.openai.com/v1/chat/completions`) and Models API (`GET https://api.openai.com/v1/models`), normalizing base URLs cleanly without duplicating `/v1`, `/chat/completions`, or `/models`.
+  - Reuses `OpenAiStyleTransportSupport` (extending `buildChatCompletionsRequestJson` with backward-compatible defaults for `includeStreamUsage`, `useMaxCompletionTokens`, `includeTemperature`, and `systemRole`) so `OpenAiCompatibleProvider` remains conservative and unchanged for third-party servers.
+  - Retrieves API credentials exclusively via `EncryptedCredentialVault` (`Authorization: Bearer`, zeroing `CharArray` buffers immediately after header construction) and supports optional non-secret `OpenAI-Organization` and `OpenAI-Project` headers.
+  - Filters clearly non-chat models during `GET /v1/models` discovery (embeddings, image/video, audio/speech, realtime, moderation, legacy completions) without brittle allowlists, preserves fine-tuned `ft:` chat models, sorts newest-first, merges the configured default, and preserves cached Room models on refresh failure without fabricating vision/tool/context-window flags.
+  - Streams with `stream_options: {"include_usage": true}` to capture OpenAI's trailing usage-only SSE chunk (`choices: []`) without ever fabricating token counts, adapts reasoning-model parameters (`max_completion_tokens`, omitting unsupported `temperature`, `"developer"` role for `o1`/`o3`/`o4`/`gpt-5` reasoning models and `"user"` for `o1-mini`/`o1-preview`), handles SSE `refusal` fallback, non-streaming JSON fallback, mid-stream HTTP 200 errors, premature EOF (`INCOMPLETE`), unsupported attachment rejection, prompt `Call.cancel()` cancellation, safe same-host redirects, and active-key + pattern secret redaction.
+- **Seed Profiles, Room & Models UI:**
+  - Kept `TrayiDatabase` at schema version `1` with zero schema changes required.
+  - Eliminated confusing duplication between built-in profiles: native **OpenAI** uses `https://api.openai.com/v1` (`gpt-4.1-mini`), while **Custom OpenAI-Compatible (HTTPS)** is clearly dedicated to third-party OpenAI-compatible servers (starting with an empty custom URL).
+  - Updated `ModelsProvidersScreen` with official OpenAI setup guidance (`https://platform.openai.com/api-keys`), explicit API-vs-ChatGPT-subscription billing disclosure, and optional `OpenAI-Organization` / `OpenAI-Project` header hints.
+- **Automated Tests:**
+  - Added `OpenAiProviderTest` covering URL normalization, `GET /v1/models` discovery/filtering/missing-key/failure handling, 2-byte chunked SSE + trailing usage + missing usage + JSON fallback, standard & reasoning-model parameter compatibility, HTTP `400`/`401`/`403`/`404`/`429` (rate limit vs `insufficient_quota`)/`503`/timeout mapping + active-key redaction, mid-stream SSE errors + premature EOF + oversized line caps, unsupported attachments, corrupted vault recovery, header-wait & mid-stream `Call.cancel()`, safe redirects, and `testConnection`.
+  - Extended `TrayiDomainAndSecurityTest`, `TrayiIntegrationTest`, `RoomTrayiRepositoryTest` (raw SQLite & `.db`/WAL zero-secret audit + `OpenAI-Organization`/`OpenAI-Project` persistence + restart cached-model verification), `ExampleRobolectricTest` (Compose UI verification for OpenAI `LIVE READY` card, Refresh Models, and setup guidance), and `OpenAiCompatibleProviderTest` (regression guard ensuring `OpenAiCompatibleProvider` remains conservative).
+
+### Remaining Limitations
+- **Live OpenAI API & Physical Device Verification:** Live calls against `api.openai.com` with a real user API key, hardware-backed Android Keystore encryption, and physical-device QA were not executed in this cloud build environment and must be verified manually on a physical Android device or emulator (see `docs/DEVELOPMENT_GUIDE.md` §4E).
+- **Deferred OpenAI Features:** OpenAI Responses API (`/v1/responses`), multimodal attachments (images/files/audio), tool/function calling, structured output schemas, and collapsible reasoning summaries remain outside Milestone 6A.
+
+## Recommended Next Increment: Milestone 6B — Release Hardening & Polish
+1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 6 live providers (OpenAI Native, Ollama, OpenRouter, Claude, Gemini, Custom OpenAI-Compatible).
 2. Signed release AAB verification and Google Play pre-launch checklist.

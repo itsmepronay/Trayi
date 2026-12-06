@@ -889,4 +889,134 @@ class TrayiIntegrationTest {
         assertTrue(exported.contains("Ollama NDJSON live!"))
         assertTrue(exported.contains("\"containsSecrets\": false"))
     }
+
+    @Test
+    fun openAiEndToEnd_configureWithOrgProjectTestDiscoverPreserveCacheStreamAndExportSecretFree() = runTest {
+        val fakeOpenAiKey = "sk-proj-FakeOpenAiIntegrationKey1234567890abcdef"
+        var failModelsRefresh = false
+        val mockHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                assertEquals("Bearer $fakeOpenAiKey", req.header("Authorization"))
+                assertEquals("org-trayi-int", req.header("OpenAI-Organization"))
+                assertEquals("proj_trayi_int", req.header("OpenAI-Project"))
+
+                if (req.url.encodedPath.endsWith("/models")) {
+                    if (failModelsRefresh) {
+                        val errBody = """{"error":{"code":"server_error","message":"Transient outage for $fakeOpenAiKey"}}"""
+                        return@addInterceptor okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(503)
+                            .message("Service Unavailable")
+                            .header("Content-Type", "application/json")
+                            .body(errBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    val modelsBody = """
+                        {
+                          "object": "list",
+                          "data": [
+                            {"id": "gpt-4.1-mini", "object": "model", "created": 1744588800, "owned_by": "system"},
+                            {"id": "o4-mini", "object": "model", "created": 1744761600, "owned_by": "system"},
+                            {"id": "text-embedding-3-large", "object": "model", "created": 1705953180, "owned_by": "system"}
+                          ]
+                        }
+                    """.trimIndent()
+                    return@addInterceptor okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "application/json")
+                        .body(modelsBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+
+                val sseBody = buildString {
+                    append("data: {\"choices\":[{\"delta\":{\"content\":\"OpenAI \"},\"finish_reason\":null}],\"usage\":null}\n\n")
+                    append("data: {\"choices\":[{\"delta\":{\"content\":\"native chat!\"},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n")
+                    append("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":6,\"total_tokens\":20}}\n\n")
+                    append("data: [DONE]\n\n")
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Type", "text/event-stream; charset=utf-8")
+                    .body(sseBody.toResponseBody("text/event-stream; charset=utf-8".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val vault = InMemoryDevCredentialVault()
+        val container = TrayiContainer(
+            credentialVault = vault,
+            httpClient = mockHttpClient,
+            providerRegistry = ProviderRegistry(
+                listOf(
+                    DevelopmentMockProvider(0L),
+                    com.example.trayi.ai.providers.openai.OpenAiProvider(vault, mockHttpClient, testDispatcher),
+                ),
+            ),
+        )
+        val viewModel = TrayiViewModel(container)
+        advanceUntilIdle()
+
+        val formErr = viewModel.saveProviderProfile(
+            existingId = "profile_openai_blueprint",
+            displayName = "OpenAI",
+            providerType = ProviderType.OPENAI,
+            baseUrl = com.example.trayi.ai.providers.openai.OpenAiProvider.DEFAULT_BASE_URL,
+            defaultModelId = "gpt-4.1-mini",
+            rawApiKey = fakeOpenAiKey,
+            requiresApiKey = true,
+            customHeadersText = "OpenAI-Organization: org-trayi-int\nOpenAI-Project: proj_trayi_int",
+        )
+        assertEquals(null, formErr)
+        advanceUntilIdle()
+
+        // 1. Test connection verifies key & discovers filtered chat models (excluding embeddings)
+        viewModel.testProviderConnection("profile_openai_blueprint")
+        advanceUntilIdle()
+        val testRes = viewModel.uiState.value.connectionTestResults["profile_openai_blueprint"]!!
+        assertTrue(testRes.success)
+        assertFalse(testRes.isSimulated)
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "o4-mini" })
+        assertFalse(viewModel.uiState.value.availableModels.any { it.id == "text-embedding-3-large" })
+
+        // 2. Refresh failure preserves cached OpenAI models and never leaks API key
+        failModelsRefresh = true
+        viewModel.refreshProviderModels("profile_openai_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "o4-mini" })
+        val snackbar = viewModel.uiState.value.snackbarMessage.orEmpty()
+        assertTrue(snackbar.contains("cached", ignoreCase = true))
+        assertFalse(snackbar.contains(fakeOpenAiKey))
+
+        // 3. Live streaming chat on selected o4-mini model captures exact usage metadata
+        viewModel.startNewConversation()
+        advanceUntilIdle()
+        viewModel.selectModel("profile_openai_blueprint", "o4-mini")
+        viewModel.onComposerTextChanged("Hello native OpenAI")
+        viewModel.sendMessage()
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, conv.messages.size)
+        assertEquals(MessageStatus.COMPLETED, conv.messages[1].status)
+        assertEquals("OpenAI native chat!", conv.messages[1].content)
+        assertFalse(conv.messages[1].isMockResponse)
+        assertEquals(20, conv.messages[1].usage?.totalTokens)
+
+        // 4. Secret-free export never contains OpenAI API key
+        var exported = ""
+        viewModel.exportConversationsSecretFreeJson { exported = it }
+        advanceUntilIdle()
+        assertTrue(exported.contains("OpenAI native chat!"))
+        assertFalse(exported.contains(fakeOpenAiKey))
+    }
 }

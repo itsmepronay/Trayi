@@ -13,6 +13,7 @@ import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
+import com.example.trayi.attachments.AttachmentCapabilityResolver
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
@@ -93,14 +94,24 @@ class OpenAiCompatibleProvider(
             )
         }
 
+        val resolvedMessages = AttachmentCapabilityResolver.resolveConversationMessages(
+            messages = messages,
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            model = model,
+        )
+
         val targetUrl = buildChatCompletionsUrl(urlCheck.normalizedUrl)
-        val payloadJson = buildChatRequestJson(model.id, messages, config)
+        val payloadJson = OpenAiStyleTransportSupport.buildResolvedChatCompletionsRequestJson(
+            modelId = model.id,
+            resolvedMessages = resolvedMessages,
+            config = config,
+            stream = true,
+        )
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
-        if (payloadBytes.size > EndpointValidator.MAX_REQUEST_BODY_BYTES) {
-            throw ProviderError.InvalidEndpointConfig(
-                "Conversation payload exceeds the ${EndpointValidator.MAX_REQUEST_BODY_BYTES / 1024} KB request limit.",
-            )
-        }
+        OpenAiStyleTransportSupport.enforcePayloadSizeLimit(
+            payloadBytes = payloadBytes,
+            hasBinaryPayloads = resolvedMessages.any { it.hasBinaryPayloads },
+        )
 
         val activeCallRef = AtomicReference<Call?>(null)
         val completionHandle = currentCoroutineContext().job.invokeOnCompletion {

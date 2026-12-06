@@ -3,6 +3,7 @@ package com.example.trayi.data.local.database
 import com.example.trayi.ai.contracts.ChatMessage
 import com.example.trayi.ai.contracts.Conversation
 import com.example.trayi.ai.contracts.CredentialReference
+import com.example.trayi.ai.contracts.MessagePart
 import com.example.trayi.ai.contracts.MessageRole
 import com.example.trayi.ai.contracts.MessageStatus
 import com.example.trayi.ai.contracts.ModelCapabilities
@@ -11,10 +12,12 @@ import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
+import com.example.trayi.attachments.AttachmentLimits
 import com.example.trayi.core.security.EndpointValidator
 import com.example.ui.theme.ThemePreference
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonWriter
+import java.io.File
 import okio.Buffer
 
 /**
@@ -34,7 +37,7 @@ object TrayiEntityMappers {
 
     fun toDomain(relation: ConversationWithMessages): Conversation {
         val sortedMessages = relation.messages
-            .sortedWith(compareBy<MessageEntity> { it.sequenceNumber }.thenBy { it.createdAtEpochMs })
+            .sortedWith(compareBy<MessageWithAttachments> { it.message.sequenceNumber }.thenBy { it.message.createdAtEpochMs })
             .map { toDomain(it) }
         return Conversation(
             id = relation.conversation.id,
@@ -55,6 +58,81 @@ object TrayiEntityMappers {
         createdAtEpochMs = conversation.createdAtEpochMs,
         updatedAtEpochMs = conversation.updatedAtEpochMs,
     )
+
+    fun toDomain(relation: MessageWithAttachments): ChatMessage {
+        val base = toDomain(relation.message)
+        if (relation.attachments.isEmpty()) return base
+        val attachmentParts = relation.attachments
+            .sortedBy { it.createdAtEpochMs }
+            .map { toDomain(it) }
+        val combinedParts = buildList<MessagePart> {
+            if (base.content.isNotEmpty()) {
+                add(MessagePart.Text(base.content))
+            }
+            addAll(attachmentParts)
+        }
+        return base.copy(parts = combinedParts)
+    }
+
+    fun toDomain(entity: MessageAttachmentEntity): MessagePart.AttachmentRef {
+        val derivedPaths = deserializeStringList(entity.derivedImagePathsJson)
+        val fileExists = entity.managedFilePath?.let { path ->
+            val f = File(path)
+            f.exists() && f.isFile && f.length() > 0L
+        } ?: false
+        val previewExists = entity.previewFilePath?.takeIf { path ->
+            val f = File(path)
+            f.exists() && f.isFile && f.length() > 0L
+        }
+        return MessagePart.AttachmentRef(
+            id = entity.id,
+            fileName = entity.fileName,
+            mimeType = entity.mimeType,
+            sizeBytes = entity.sizeBytes,
+            category = entity.category,
+            managedFilePath = if (fileExists) entity.managedFilePath else null,
+            previewFilePath = previewExists,
+            extractedText = entity.extractedText,
+            derivedImagePaths = derivedPaths.filter { p -> File(p).exists() },
+            isTruncated = entity.isTruncated,
+            truncationNote = entity.truncationNote,
+            pageCount = entity.pageCount,
+            durationMs = entity.durationMs,
+            deliverySummary = entity.deliverySummary,
+            isManagedFileAvailable = if (entity.managedFilePath != null) {
+                fileExists
+            } else {
+                !entity.extractedText.isNullOrBlank()
+            },
+        )
+    }
+
+    fun toAttachmentEntities(message: ChatMessage): List<MessageAttachmentEntity> {
+        val refs = message.parts.filterIsInstance<MessagePart.AttachmentRef>()
+        if (refs.isEmpty()) return emptyList()
+        val maxSqlText = AttachmentLimits().maxExtractedCharsPerFile
+        return refs.mapIndexed { idx, ref ->
+            MessageAttachmentEntity(
+                id = ref.id,
+                messageId = message.id,
+                conversationId = message.conversationId,
+                fileName = EndpointValidator.redactSecretsInText(ref.fileName),
+                mimeType = ref.mimeType,
+                category = ref.category,
+                sizeBytes = ref.sizeBytes,
+                managedFilePath = ref.managedFilePath,
+                previewFilePath = ref.previewFilePath,
+                extractedText = ref.extractedText?.take(maxSqlText),
+                derivedImagePathsJson = serializeStringList(ref.derivedImagePaths),
+                isTruncated = ref.isTruncated,
+                truncationNote = ref.truncationNote,
+                pageCount = ref.pageCount,
+                durationMs = ref.durationMs,
+                deliverySummary = ref.deliverySummary,
+                createdAtEpochMs = message.createdAtEpochMs + idx,
+            )
+        }
+    }
 
     fun toDomain(entity: MessageEntity): ChatMessage {
         val role = runCatching { MessageRole.valueOf(entity.role) }.getOrDefault(MessageRole.ASSISTANT)
@@ -176,6 +254,9 @@ object TrayiEntityMappers {
                 supportsToolCalling = entity.supportsToolCalling,
                 supportsSystemPrompt = entity.supportsSystemPrompt,
                 contextWindowTokens = entity.contextWindowTokens,
+                supportsPdfInput = entity.supportsPdfInput,
+                supportsAudioInput = entity.supportsAudioInput,
+                supportsVideoInput = entity.supportsVideoInput,
             ),
             isDevelopmentMock = entity.isDevelopmentMock,
         )
@@ -193,9 +274,46 @@ object TrayiEntityMappers {
             supportsToolCalling = model.capabilities.supportsToolCalling,
             supportsSystemPrompt = model.capabilities.supportsSystemPrompt,
             contextWindowTokens = model.capabilities.contextWindowTokens,
+            supportsPdfInput = model.capabilities.supportsPdfInput,
+            supportsAudioInput = model.capabilities.supportsAudioInput,
+            supportsVideoInput = model.capabilities.supportsVideoInput,
             isDevelopmentMock = model.isDevelopmentMock,
             updatedAtEpochMs = updatedAtEpochMs,
         )
+
+    private fun serializeStringList(items: List<String>): String {
+        if (items.isEmpty()) return "[]"
+        val buffer = Buffer()
+        JsonWriter.of(buffer).use { writer ->
+            writer.beginArray()
+            for (item in items) writer.value(item)
+            writer.endArray()
+        }
+        return buffer.readUtf8()
+    }
+
+    private fun deserializeStringList(json: String): List<String> {
+        if (json.isBlank() || json.trim() == "[]") return emptyList()
+        val list = mutableListOf<String>()
+        try {
+            val buffer = Buffer().writeUtf8(json)
+            JsonReader.of(buffer).use { reader ->
+                if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) return emptyList()
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() == JsonReader.Token.STRING) {
+                        list += reader.nextString()
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                reader.endArray()
+            }
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return list
+    }
 
     fun toDomain(entity: AppSettingsEntity?): AppSettings {
         if (entity == null) return AppSettings()

@@ -85,13 +85,76 @@ data class MessageEntity(
     val createdAtEpochMs: Long,
 )
 
+@Entity(
+    tableName = "message_attachments",
+    foreignKeys = [
+        ForeignKey(
+            entity = MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["message_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["message_id"]),
+        Index(value = ["conversation_id"]),
+    ],
+)
+data class MessageAttachmentEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "id")
+    val id: String,
+    @ColumnInfo(name = "message_id")
+    val messageId: String,
+    @ColumnInfo(name = "conversation_id")
+    val conversationId: String,
+    @ColumnInfo(name = "file_name")
+    val fileName: String,
+    @ColumnInfo(name = "mime_type")
+    val mimeType: String,
+    @ColumnInfo(name = "category")
+    val category: String,
+    @ColumnInfo(name = "size_bytes")
+    val sizeBytes: Long,
+    @ColumnInfo(name = "managed_file_path")
+    val managedFilePath: String?,
+    @ColumnInfo(name = "preview_file_path")
+    val previewFilePath: String?,
+    @ColumnInfo(name = "extracted_text")
+    val extractedText: String?,
+    @ColumnInfo(name = "derived_image_paths_json")
+    val derivedImagePathsJson: String,
+    @ColumnInfo(name = "is_truncated")
+    val isTruncated: Boolean,
+    @ColumnInfo(name = "truncation_note")
+    val truncationNote: String?,
+    @ColumnInfo(name = "page_count")
+    val pageCount: Int?,
+    @ColumnInfo(name = "duration_ms")
+    val durationMs: Long?,
+    @ColumnInfo(name = "delivery_summary")
+    val deliverySummary: String?,
+    @ColumnInfo(name = "created_at_epoch_ms")
+    val createdAtEpochMs: Long,
+)
+
+data class MessageWithAttachments(
+    @Embedded val message: MessageEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "message_id",
+    )
+    val attachments: List<MessageAttachmentEntity>,
+)
+
 data class ConversationWithMessages(
     @Embedded val conversation: ConversationEntity,
     @Relation(
+        entity = MessageEntity::class,
         parentColumn = "id",
         entityColumn = "conversation_id",
     )
-    val messages: List<MessageEntity>,
+    val messages: List<MessageWithAttachments>,
 )
 
 /**
@@ -169,6 +232,12 @@ data class ModelCatalogEntity(
     val supportsSystemPrompt: Boolean,
     @ColumnInfo(name = "context_window_tokens")
     val contextWindowTokens: Int?,
+    @ColumnInfo(name = "supports_pdf_input", defaultValue = "0")
+    val supportsPdfInput: Boolean = false,
+    @ColumnInfo(name = "supports_audio_input", defaultValue = "0")
+    val supportsAudioInput: Boolean = false,
+    @ColumnInfo(name = "supports_video_input", defaultValue = "0")
+    val supportsVideoInput: Boolean = false,
     @ColumnInfo(name = "is_development_mock")
     val isDevelopmentMock: Boolean,
     @ColumnInfo(name = "updated_at_epoch_ms")

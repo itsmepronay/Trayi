@@ -17,6 +17,9 @@ import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
 import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
 import com.example.trayi.ai.providers.openai_compatible.OpenAiStyleTransportSupport
+import com.example.trayi.attachments.AttachmentCapabilityResolver
+import com.example.trayi.attachments.ResolvedAttachmentPayload
+import com.example.trayi.attachments.ResolvedMessagePayload
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
@@ -195,27 +198,31 @@ class OllamaProvider(
             throw ProviderError.UnsupportedModel("(empty model ID)")
         }
 
-        OpenAiStyleTransportSupport.validateNoUnsupportedAttachments(messages, "Ollama")
+        val resolvedMessages = AttachmentCapabilityResolver.resolveConversationMessages(
+            messages = messages,
+            providerType = ProviderType.OLLAMA,
+            model = model,
+        )
 
-        val hasCompletedTurn = messages.any {
-            it.content.isNotBlank() && it.status == MessageStatus.COMPLETED
+        val hasCompletedTurn = resolvedMessages.any {
+            it.message.status == MessageStatus.COMPLETED &&
+                (it.userText.isNotBlank() || it.attachments.isNotEmpty())
         }
         if (!hasCompletedTurn) {
             throw ProviderError.InvalidEndpointConfig("Cannot send an empty conversation to Ollama.")
         }
 
-        val payloadJson = buildNativeChatRequestJson(
+        val payloadJson = buildResolvedNativeChatRequestJson(
             modelId = cleanModelId,
-            messages = messages,
+            resolvedMessages = resolvedMessages,
             config = config,
             stream = true,
         )
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
-        if (payloadBytes.size > EndpointValidator.MAX_REQUEST_BODY_BYTES) {
-            throw ProviderError.InvalidEndpointConfig(
-                "Conversation payload exceeds the ${EndpointValidator.MAX_REQUEST_BODY_BYTES / 1024} KB request limit.",
-            )
-        }
+        OpenAiStyleTransportSupport.enforcePayloadSizeLimit(
+            payloadBytes = payloadBytes,
+            hasBinaryPayloads = resolvedMessages.any { it.hasBinaryPayloads },
+        )
 
         val targetUrl = buildChatUrl(urlCheck.normalizedUrl)
         val activeCallRef = AtomicReference<Call?>(null)
@@ -835,14 +842,7 @@ class OllamaProvider(
             providerType = ProviderType.OLLAMA,
             displayName = exactId,
             description = description,
-            // /api/tags does not expose verified vision, tool-calling, or context window sizes.
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-                contextWindowTokens = null,
-            ),
+            capabilities = capabilitiesForOllamaModel(exactId),
             isDevelopmentMock = false,
         )
     }
@@ -984,6 +984,41 @@ class OllamaProvider(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /**
+         * Conservative capability detection for local Ollama models.
+         * `/api/tags` does not return capability flags, so vision is enabled only for
+         * well-known multimodal Ollama model families (e.g. `llava`, `llama3.2-vision`,
+         * `gemma3`, `qwen2.5vl`, `moondream`, `minicpm-v`), never for plain text models
+         * like `llama3.2:latest`.
+         */
+        internal fun capabilitiesForOllamaModel(modelId: String): ModelCapabilities {
+            val baseName = modelId.trim().lowercase(Locale.US).substringBefore(':')
+            val isKnownVisionModel = baseName.startsWith("llava") ||
+                baseName.startsWith("bakllava") ||
+                baseName.startsWith("moondream") ||
+                baseName.startsWith("minicpm-v") ||
+                baseName.startsWith("llama3.2-vision") ||
+                baseName.startsWith("qwen2.5vl") ||
+                baseName.startsWith("qwen2.5-vl") ||
+                baseName.startsWith("qwen2-vl") ||
+                baseName.startsWith("qwen3-vl") ||
+                baseName.startsWith("gemma3") ||
+                baseName.startsWith("pixtral") ||
+                baseName.startsWith("mistral-small3.1") ||
+                baseName.startsWith("granite3.2-vision") ||
+                baseName.endsWith("-vision")
+            return ModelCapabilities(
+                supportsStreaming = true,
+                supportsVision = isKnownVisionModel,
+                supportsToolCalling = false,
+                supportsSystemPrompt = true,
+                contextWindowTokens = null,
+                supportsPdfInput = false,
+                supportsAudioInput = false,
+                supportsVideoInput = false,
+            )
+        }
+
+        /**
          * Returns a non-network placeholder entry when no Ollama models have been cached
          * in Room yet so startup never hangs waiting for an unreachable local server.
          */
@@ -996,13 +1031,7 @@ class OllamaProvider(
                     providerType = ProviderType.OLLAMA,
                     displayName = configuredId,
                     description = "Configured default Ollama model. Start your Ollama server and tap Refresh Models to load installed local models via GET /api/tags.",
-                    capabilities = ModelCapabilities(
-                        supportsStreaming = true,
-                        supportsVision = false,
-                        supportsToolCalling = false,
-                        supportsSystemPrompt = true,
-                        contextWindowTokens = null,
-                    ),
+                    capabilities = capabilitiesForOllamaModel(configuredId),
                     isDevelopmentMock = false,
                 ),
             )
@@ -1037,6 +1066,27 @@ class OllamaProvider(
             config: GenerationConfig,
             stream: Boolean = true,
         ): String {
+            val resolved = messages.map { msg ->
+                ResolvedMessagePayload(
+                    message = msg,
+                    userText = msg.content,
+                    attachments = emptyList(),
+                )
+            }
+            return buildResolvedNativeChatRequestJson(
+                modelId = modelId,
+                resolvedMessages = resolved,
+                config = config,
+                stream = stream,
+            )
+        }
+
+        internal fun buildResolvedNativeChatRequestJson(
+            modelId: String,
+            resolvedMessages: List<ResolvedMessagePayload>,
+            config: GenerationConfig,
+            stream: Boolean = true,
+        ): String {
             val buffer = Buffer()
             JsonWriter.of(buffer).use { writer ->
                 writer.beginObject()
@@ -1053,18 +1103,61 @@ class OllamaProvider(
                     writer.endObject()
                 }
 
-                messages
-                    .filter { it.content.isNotBlank() && it.status == MessageStatus.COMPLETED }
-                    .forEach { msg ->
+                resolvedMessages
+                    .filter {
+                        it.message.status == MessageStatus.COMPLETED &&
+                            (it.userText.isNotBlank() || it.attachments.isNotEmpty())
+                    }
+                    .forEach { resolved ->
+                        val textSegments = mutableListOf<String>()
+                        val base64Images = mutableListOf<String>()
+                        if (resolved.userText.isNotBlank()) {
+                            textSegments += resolved.userText
+                        }
+                        for (att in resolved.attachments) {
+                            when (att) {
+                                is ResolvedAttachmentPayload.TextBlock -> textSegments += att.formattedText
+                                is ResolvedAttachmentPayload.HistoricalUnavailableMarker -> textSegments += att.markerText
+                                is ResolvedAttachmentPayload.NativeImage -> base64Images += att.base64Data
+                                is ResolvedAttachmentPayload.KeyframeImages -> {
+                                    if (att.metadataText.isNotBlank()) {
+                                        textSegments += att.metadataText
+                                    }
+                                    att.images.forEach { frame -> base64Images += frame.base64Data }
+                                }
+                                is ResolvedAttachmentPayload.NativePdf -> {
+                                    if (!att.fallbackText.isNullOrBlank()) {
+                                        textSegments += att.fallbackText
+                                    } else {
+                                        throw ProviderError.UnsupportedCapability("native PDF binary payloads on Ollama")
+                                    }
+                                }
+                                is ResolvedAttachmentPayload.NativeAudio -> {
+                                    throw ProviderError.UnsupportedCapability("native audio binary payloads on Ollama")
+                                }
+                                is ResolvedAttachmentPayload.NativeVideo -> {
+                                    throw ProviderError.UnsupportedCapability("native video binary payloads on Ollama")
+                                }
+                            }
+                        }
+
                         writer.beginObject()
                         writer.name("role").value(
-                            when (msg.role) {
+                            when (resolved.message.role) {
                                 MessageRole.SYSTEM -> "system"
                                 MessageRole.USER -> "user"
                                 MessageRole.ASSISTANT -> "assistant"
                             },
                         )
-                        writer.name("content").value(msg.content)
+                        writer.name("content").value(textSegments.joinToString("\n\n"))
+                        if (base64Images.isNotEmpty()) {
+                            writer.name("images")
+                            writer.beginArray()
+                            for (img in base64Images) {
+                                writer.value(img)
+                            }
+                            writer.endArray()
+                        }
                         writer.endObject()
                     }
 

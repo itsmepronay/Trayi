@@ -15,6 +15,7 @@ import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
 import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
 import com.example.trayi.ai.providers.openai_compatible.OpenAiStyleTransportSupport
+import com.example.trayi.attachments.AttachmentCapabilityResolver
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
@@ -196,25 +197,31 @@ class OpenRouterProvider(
             throw ProviderError.UnsupportedModel("(empty model ID)")
         }
 
-        OpenAiStyleTransportSupport.validateNoUnsupportedAttachments(messages, "OpenRouter")
+        val resolvedMessages = AttachmentCapabilityResolver.resolveConversationMessages(
+            messages = messages,
+            providerType = ProviderType.OPENROUTER,
+            model = model,
+        )
 
-        val hasCompletedTurn = messages.any { it.content.isNotBlank() && it.status == com.example.trayi.ai.contracts.MessageStatus.COMPLETED }
+        val hasCompletedTurn = resolvedMessages.any {
+            it.message.status == com.example.trayi.ai.contracts.MessageStatus.COMPLETED &&
+                (it.userText.isNotBlank() || it.attachments.isNotEmpty())
+        }
         if (!hasCompletedTurn) {
             throw ProviderError.InvalidEndpointConfig("Cannot send an empty conversation to OpenRouter.")
         }
 
-        val payloadJson = OpenAiStyleTransportSupport.buildChatCompletionsRequestJson(
+        val payloadJson = OpenAiStyleTransportSupport.buildResolvedChatCompletionsRequestJson(
             modelId = cleanModelId,
-            messages = messages,
+            resolvedMessages = resolvedMessages,
             config = config,
             stream = true,
         )
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
-        if (payloadBytes.size > EndpointValidator.MAX_REQUEST_BODY_BYTES) {
-            throw ProviderError.InvalidEndpointConfig(
-                "Conversation payload exceeds the ${EndpointValidator.MAX_REQUEST_BODY_BYTES / 1024} KB request limit.",
-            )
-        }
+        OpenAiStyleTransportSupport.enforcePayloadSizeLimit(
+            payloadBytes = payloadBytes,
+            hasBinaryPayloads = resolvedMessages.any { it.hasBinaryPayloads },
+        )
 
         val targetUrl = buildChatCompletionsUrl(urlCheck.normalizedUrl)
         val activeCallRef = AtomicReference<Call?>(null)
@@ -1122,12 +1129,8 @@ class OpenRouterProvider(
                                 reader.beginArray()
                                 while (reader.hasNext()) {
                                     if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
-                                        if (models.size < MAX_DISCOVERED_MODELS) {
-                                            readOpenRouterModel(reader, profile)?.let { model ->
-                                                models.putIfAbsent(model.id, model)
-                                            }
-                                        } else {
-                                            reader.skipValue()
+                                        readOpenRouterModel(reader, profile)?.let { model ->
+                                            models.putIfAbsent(model.id, model)
                                         }
                                     } else {
                                         reader.skipValue()
@@ -1167,6 +1170,9 @@ class OpenRouterProvider(
         var promptPricePerToken: Double? = null
         var completionPricePerToken: Double? = null
         var explicitVisionSupport = false
+        var explicitPdfSupport = false
+        var explicitAudioSupport = false
+        var explicitVideoSupport = false
         var explicitToolsSupport = false
 
         reader.beginObject()
@@ -1213,9 +1219,11 @@ class OpenRouterProvider(
                                     if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
                                         reader.beginArray()
                                         while (reader.hasNext()) {
-                                            val modality = reader.nextNullableString()?.lowercase()
-                                            if (modality == "image") {
-                                                explicitVisionSupport = true
+                                            when (reader.nextNullableString()?.lowercase()) {
+                                                "image" -> explicitVisionSupport = true
+                                                "file", "pdf" -> explicitPdfSupport = true
+                                                "audio" -> explicitAudioSupport = true
+                                                "video" -> explicitVideoSupport = true
                                             }
                                         }
                                         reader.endArray()
@@ -1260,7 +1268,7 @@ class OpenRouterProvider(
             if (pricingSummary != null) add(pricingSummary)
         }
 
-        // Only advertise vision/tools when explicitly evidenced by OpenRouter metadata
+        // Only advertise multimodal/tools capabilities when explicitly evidenced by OpenRouter metadata
         return ModelInfo(
             id = exactId,
             providerProfileId = profile.id,
@@ -1273,6 +1281,9 @@ class OpenRouterProvider(
                 supportsToolCalling = explicitToolsSupport,
                 supportsSystemPrompt = true,
                 contextWindowTokens = resolvedContext,
+                supportsPdfInput = explicitPdfSupport,
+                supportsAudioInput = explicitAudioSupport,
+                supportsVideoInput = explicitVideoSupport,
             ),
             isDevelopmentMock = false,
         )
@@ -1369,8 +1380,7 @@ class OpenRouterProvider(
         const val OPENROUTER_TITLE_HEADER = "X-OpenRouter-Title"
         const val DEFAULT_APP_TITLE = "Trayi"
 
-        const val MAX_MODELS_RESPONSE_BYTES = 6L * 1024L * 1024L // 6 MB safe bound for OpenRouter's multi-provider catalog
-        private const val MAX_DISCOVERED_MODELS = 500
+        const val MAX_MODELS_RESPONSE_BYTES = 10L * 1024L * 1024L // 10 MB safe bound for OpenRouter's full multi-provider catalog
         private const val MAX_ERROR_BODY_BYTES = 16L * 1024L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 

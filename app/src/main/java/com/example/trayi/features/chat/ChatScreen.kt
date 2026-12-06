@@ -1,5 +1,7 @@
 package com.example.trayi.features.chat
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -23,19 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AddComment
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,11 +32,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -64,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -72,11 +60,16 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.trayi.ai.contracts.ChatMessage
 import com.example.trayi.ai.contracts.GenerationState
+import com.example.trayi.ai.contracts.MessagePart
 import com.example.trayi.ai.contracts.MessageRole
 import com.example.trayi.ai.contracts.MessageStatus
-import com.example.trayi.ai.contracts.ModelInfo
-import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.app.TrayiUiState
+import com.example.trayi.attachments.AndroidSafAttachmentSourceFactory
+import com.example.trayi.attachments.AttachmentSource
+import com.example.trayi.features.providers.ProviderModelPickerSheet
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconSize
+import com.example.ui.icons.TrayiIcons
 import com.example.ui.theme.LocalTrayiColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,13 +84,30 @@ fun ChatScreen(
     onNewChat: () -> Unit,
     onRenameConversation: (String, String) -> Unit,
     onSelectModel: (profileId: String, modelId: String) -> Unit,
+    onRefreshModels: (profileId: String) -> Unit = {},
     onNotifyCopied: () -> Unit,
+    onStageAttachments: (List<AttachmentSource>) -> Unit = {},
+    onRemoveStagedAttachment: (String) -> Unit = {},
+    onRetryStagedAttachment: (String) -> Unit = {},
+    onDismissAttachmentNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     var showModelSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showAttachmentSheet by remember { mutableStateOf(false) }
+    var activePreviewData by remember { mutableStateOf<AttachmentPreviewData?>(null) }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val sources = uris.map { uri -> AndroidSafAttachmentSourceFactory.fromUri(context, uri) }
+            onStageAttachments(sources)
+        }
+    }
 
     val activeConversation = uiState.activeConversation
     val messages = activeConversation?.messages.orEmpty()
@@ -142,11 +152,11 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
+                    TrayiIcon(
+                        icon = TrayiIcons.DevMock,
                         contentDescription = null,
+                        size = TrayiIconSize.Compact,
                         tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = stringResource(R.string.chat_dev_mock_banner),
@@ -196,6 +206,23 @@ fun ChatScreen(
                                 clipboard.setText(AnnotatedString(code))
                                 onNotifyCopied()
                             },
+                            onPreviewAttachment = { att ->
+                                activePreviewData = AttachmentPreviewData(
+                                    fileName = att.fileName,
+                                    mimeType = att.mimeType,
+                                    category = att.category,
+                                    sizeBytes = att.sizeBytes,
+                                    imagePath = att.previewFilePath ?: att.managedFilePath.takeIf {
+                                        att.category.equals("IMAGE", ignoreCase = true)
+                                    },
+                                    extractedText = att.extractedText,
+                                    truncationNote = att.truncationNote,
+                                    pageCount = att.pageCount,
+                                    durationMs = att.durationMs,
+                                    deliverySummary = att.deliverySummary,
+                                    isAvailable = att.isManagedFileAvailable,
+                                )
+                            },
                         )
                     }
                 }
@@ -240,27 +267,83 @@ fun ChatScreen(
             else -> Unit
         }
 
+        // Staged Attachments Strip + Privacy & Notice Banners
+        StagedAttachmentStrip(
+            attachments = uiState.stagedAttachments,
+            attachmentNotice = uiState.attachmentNotice,
+            activeProfile = uiState.selectedProfile,
+            compatibilityProvider = { att -> uiState.compatibilityFor(att) },
+            onRemove = onRemoveStagedAttachment,
+            onRetry = onRetryStagedAttachment,
+            onDismissNotice = onDismissAttachmentNotice,
+            onPreview = { att ->
+                val compat = uiState.compatibilityFor(att)
+                activePreviewData = AttachmentPreviewData(
+                    fileName = att.fileName,
+                    mimeType = att.mimeType,
+                    category = att.category.name,
+                    sizeBytes = att.sizeBytes,
+                    imagePath = att.previewFilePath ?: att.managedFilePath.takeIf {
+                        att.category.name == "IMAGE"
+                    },
+                    extractedText = att.extractedText,
+                    truncationNote = att.truncationNote,
+                    pageCount = att.pageCount,
+                    durationMs = att.durationMs,
+                    deliverySummary = compat.statusLabel,
+                    isAvailable = att.managedFilePath != null || !att.extractedText.isNullOrBlank(),
+                )
+            },
+        )
+
         // Multiline Message Composer
         ChatComposer(
             text = uiState.composerText,
             modelDisplayName = uiState.selectedModel?.displayName ?: uiState.selectedModelId,
             isGenerating = isGenerating,
+            canSend = uiState.canSendComposer,
             onTextChange = onComposerChange,
+            onAttachClick = { showAttachmentSheet = true },
             onSend = onSend,
             onStop = onStop,
         )
     }
 
+    if (showAttachmentSheet) {
+        AttachmentPickerSheet(
+            onSelectPreset = { preset ->
+                showAttachmentSheet = false
+                documentPickerLauncher.launch(preset.mimeFilters)
+            },
+            onDismiss = { showAttachmentSheet = false },
+        )
+    }
+
+    activePreviewData?.let { preview ->
+        AttachmentPreviewDialog(
+            data = preview,
+            onCopyExtractedText = { text ->
+                clipboard.setText(AnnotatedString(text))
+                onNotifyCopied()
+            },
+            onDismiss = { activePreviewData = null },
+        )
+    }
+
     if (showModelSheet) {
-        ModelSelectorBottomSheet(
+        ProviderModelPickerSheet(
             profiles = uiState.providerProfiles,
-            models = uiState.availableModels,
-            selectedProfileId = uiState.selectedProviderProfileId,
-            selectedModelId = uiState.selectedModelId,
-            onSelect = { profileId, modelId ->
+            allModels = uiState.availableModels,
+            activeProviderProfileId = uiState.selectedProviderProfileId,
+            activeModelId = uiState.selectedModelId,
+            initialBrowsedProfileId = uiState.selectedProviderProfileId,
+            refreshingModelsProfileId = uiState.refreshingModelsProfileId,
+            modelRefreshErrors = uiState.modelRefreshErrors,
+            onSelectModel = { profileId, modelId ->
                 onSelectModel(profileId, modelId)
                 showModelSheet = false
             },
+            onRefreshModels = onRefreshModels,
             onDismiss = { showModelSheet = false },
         )
     }
@@ -315,15 +398,13 @@ private fun ChatTopHeader(
                     if (canRename) {
                         IconButton(
                             onClick = onRenameClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("rename_conversation_button"),
+                            modifier = Modifier.testTag("rename_conversation_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
+                            TrayiIcon(
+                                icon = TrayiIcons.Edit,
                                 contentDescription = stringResource(R.string.chat_edit_title),
+                                size = TrayiIconSize.Small,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -360,11 +441,11 @@ private fun ChatTopHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
+                        TrayiIcon(
+                            icon = TrayiIcons.Dropdown,
                             contentDescription = stringResource(R.string.chat_select_model),
+                            size = TrayiIconSize.Compact,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
@@ -374,8 +455,8 @@ private fun ChatTopHeader(
                 onClick = onNewChatClick,
                 modifier = Modifier.testTag("new_chat_button"),
             ) {
-                Icon(
-                    imageVector = Icons.Default.AddComment,
+                TrayiIcon(
+                    icon = TrayiIcons.NewChat,
                     contentDescription = stringResource(R.string.chat_new_conversation),
                     tint = MaterialTheme.colorScheme.primary,
                 )
@@ -389,9 +470,13 @@ private fun MessageRow(
     message: ChatMessage,
     onCopyMessage: () -> Unit,
     onCopyCode: (String) -> Unit,
+    onPreviewAttachment: (MessagePart.AttachmentRef) -> Unit = {},
 ) {
     val trayiColors = LocalTrayiColors.current
     val isUser = message.role == MessageRole.USER
+    val attachments = remember(message.parts) {
+        message.parts.filterIsInstance<MessagePart.AttachmentRef>()
+    }
 
     if (isUser) {
         Row(
@@ -410,12 +495,22 @@ private fun MessageRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    if (attachments.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        MessageAttachmentList(
+                            messageId = message.id,
+                            attachments = attachments,
+                            onClickAttachment = onPreviewAttachment,
+                        )
+                    }
+                    if (message.content.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }
@@ -485,11 +580,11 @@ private fun MessageRow(
                         onClick = onCopyMessage,
                         modifier = Modifier.testTag("copy_message_${message.id}"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
+                        TrayiIcon(
+                            icon = TrayiIcons.Copy,
                             contentDescription = stringResource(R.string.chat_copy_message),
+                            size = TrayiIconSize.Small,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -555,9 +650,10 @@ private fun ErrorRecoveryBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                TrayiIcon(
+                    icon = TrayiIcons.Error,
                     contentDescription = null,
+                    size = TrayiIconSize.Medium,
                     tint = MaterialTheme.colorScheme.error,
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -593,10 +689,10 @@ private fun ErrorRecoveryBanner(
                         ),
                         modifier = Modifier.testTag("retry_response_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
+                        TrayiIcon(
+                            icon = TrayiIcons.Refresh,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            size = TrayiIconSize.Compact,
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.chat_retry_response))
@@ -644,7 +740,9 @@ private fun ChatComposer(
     text: String,
     modelDisplayName: String,
     isGenerating: Boolean,
+    canSend: Boolean,
     onTextChange: (String) -> Unit,
+    onAttachClick: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -658,10 +756,29 @@ private fun ChatComposer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                IconButton(
+                    onClick = onAttachClick,
+                    enabled = !isGenerating,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("attach_file_button"),
+                ) {
+                    TrayiIcon(
+                        icon = TrayiIcons.AttachFile,
+                        contentDescription = stringResource(R.string.chat_attach_file),
+                        size = TrayiIconSize.Medium,
+                        tint = if (isGenerating) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+
                 OutlinedTextField(
                     value = text,
                     onValueChange = onTextChange,
@@ -696,13 +813,12 @@ private fun ChatComposer(
                             .size(50.dp)
                             .testTag("stop_generation_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Stop,
+                        TrayiIcon(
+                            icon = TrayiIcons.Stop,
                             contentDescription = stringResource(R.string.chat_stop_generation),
                         )
                     }
                 } else {
-                    val canSend = text.isNotBlank()
                     FilledIconButton(
                         onClick = onSend,
                         enabled = canSend,
@@ -714,9 +830,10 @@ private fun ChatComposer(
                             .size(50.dp)
                             .testTag("send_message_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
+                        TrayiIcon(
+                            icon = TrayiIcons.Send,
                             contentDescription = stringResource(R.string.chat_send_message),
+                            size = TrayiIconSize.Medium,
                         )
                     }
                 }
@@ -746,11 +863,11 @@ private fun ChatEmptyState(
             modifier = Modifier.size(56.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.Shield,
+                TrayiIcon(
+                    icon = TrayiIcons.Shield,
                     contentDescription = null,
+                    size = TrayiIconSize.Large,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(28.dp),
                 )
             }
         }
@@ -794,114 +911,6 @@ private fun ChatEmptyState(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModelSelectorBottomSheet(
-    profiles: List<ProviderProfile>,
-    models: List<ModelInfo>,
-    selectedProfileId: String,
-    selectedModelId: String,
-    onSelect: (profileId: String, modelId: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.chat_select_model),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Switching models keeps your current conversation history intact.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-
-            profiles.forEach { profile ->
-                val profileModels = models.filter { it.providerProfileId == profile.id }
-                if (profileModels.isNotEmpty()) {
-                    Text(
-                        text = profile.displayName.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    profileModels.forEach { model ->
-                        val isSelected = model.id == selectedModelId && profile.id == selectedProfileId
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelect(profile.id, model.id) }
-                                .testTag("sheet_model_${model.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Memory,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    Column {
-                                        Text(
-                                            text = model.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = when {
-                                                model.isDevelopmentMock -> "Simulated local model (Dev Mock)"
-                                                profile.providerType.isLiveAdapterReady -> "Live HTTPS BYOK"
-                                                else -> "Adapter pending (M4–M5)"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-        }
-    }
-}
 
 @Composable
 fun RenameConversationDialog(

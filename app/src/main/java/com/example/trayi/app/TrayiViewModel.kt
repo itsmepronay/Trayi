@@ -9,6 +9,7 @@ import com.example.trayi.ai.contracts.Conversation
 import com.example.trayi.ai.contracts.CredentialReference
 import com.example.trayi.ai.contracts.GenerationConfig
 import com.example.trayi.ai.contracts.GenerationState
+import com.example.trayi.ai.contracts.MessagePart
 import com.example.trayi.ai.contracts.MessageRole
 import com.example.trayi.ai.contracts.MessageStatus
 import com.example.trayi.ai.contracts.ModelInfo
@@ -17,12 +18,21 @@ import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
 import com.example.trayi.ai.providers.ollama.OllamaProvider
+import com.example.trayi.ai.registry.PendingMilestoneAdapter
+import com.example.trayi.attachments.AttachmentCapabilityResolver
+import com.example.trayi.attachments.AttachmentCategory
+import com.example.trayi.attachments.AttachmentModelCompatibility
+import com.example.trayi.attachments.AttachmentProcessingState
+import com.example.trayi.attachments.AttachmentSource
+import com.example.trayi.attachments.AttachmentValidatorAndMimeDetector
+import com.example.trayi.attachments.ComposerAttachment
 import com.example.trayi.core.security.EndpointValidator
 import com.example.trayi.core.security.VaultCryptoException
 import com.example.trayi.data.local.database.AppSettings
 import com.example.trayi.di.TrayiContainer
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,10 +53,13 @@ data class TrayiUiState(
     val selectedProviderProfileId: String = DevelopmentMockProvider.PROFILE_ID,
     val selectedModelId: String = "mock/trayi-fast",
     val composerText: String = "",
+    val stagedAttachments: List<ComposerAttachment> = emptyList(),
+    val attachmentNotice: String? = null,
     val generationState: GenerationState = GenerationState.Idle,
     val searchQuery: String = "",
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val connectionTestResults: Map<String, ConnectionTestResult> = emptyMap(),
+    val modelRefreshErrors: Map<String, String> = emptyMap(),
     val testingProfileId: String? = null,
     val refreshingModelsProfileId: String? = null,
     val isHardwareBackedVault: Boolean = false,
@@ -77,10 +90,35 @@ data class TrayiUiState(
     val selectedProfile: ProviderProfile?
         get() = providerProfiles.firstOrNull { it.id == selectedProviderProfileId }
 
+    fun modelsForProfile(profileId: String): List<ModelInfo> =
+        availableModels.filter { it.providerProfileId == profileId }
+
+    val selectedProviderModels: List<ModelInfo>
+        get() = modelsForProfile(selectedProviderProfileId)
+
     val selectedModel: ModelInfo?
         get() = availableModels.firstOrNull {
             it.id == selectedModelId && it.providerProfileId == selectedProviderProfileId
         } ?: availableModels.firstOrNull { it.providerProfileId == selectedProviderProfileId }
+
+    fun compatibilityFor(attachment: ComposerAttachment): AttachmentModelCompatibility {
+        val providerType = selectedProfile?.providerType ?: ProviderType.DEVELOPMENT_MOCK
+        return AttachmentCapabilityResolver.assessStagedAttachmentForModel(
+            attachment = attachment,
+            providerType = providerType,
+            model = selectedModel,
+        )
+    }
+
+    val canSendComposer: Boolean
+        get() {
+            if (stagedAttachments.isEmpty()) {
+                return composerText.isNotBlank()
+            }
+            return stagedAttachments.all {
+                it.state == AttachmentProcessingState.READY && compatibilityFor(it).isSupported
+            }
+        }
 
     val filteredConversations: List<Conversation>
         get() {
@@ -89,7 +127,11 @@ data class TrayiUiState(
             return conversations.filter { conv ->
                 conv.title.lowercase().contains(q) ||
                     conv.activeModelId.lowercase().contains(q) ||
-                    conv.messages.any { it.content.lowercase().contains(q) }
+                    conv.messages.any { msg ->
+                        msg.content.lowercase().contains(q) ||
+                            msg.parts.filterIsInstance<MessagePart.AttachmentRef>()
+                                .any { att -> att.fileName.lowercase().contains(q) }
+                    }
             }
         }
 }
@@ -106,6 +148,8 @@ class TrayiViewModel(
     private var activeGenerationJob: Job? = null
     private var activeGenerationToken: String? = null
     private var lastLoadedSettings: AppSettings = AppSettings()
+    private val discoveredProfileFingerprints = mutableMapOf<String, String>()
+    private val attachmentJobs = mutableMapOf<String, Job>()
 
     init {
         viewModelScope.launch {
@@ -158,7 +202,15 @@ class TrayiViewModel(
             container.repository.modelCatalog.collect { persistedModels ->
                 if (persistedModels.isNotEmpty()) {
                     _uiState.update { state ->
-                        val validModelId = if (persistedModels.any {
+                        val activeProfile = state.providerProfiles.firstOrNull { it.id == state.selectedProviderProfileId }
+                        val validModelId = if (activeProfile != null) {
+                            resolveSafeModelIdForProfile(
+                                profile = activeProfile,
+                                candidateModelId = state.selectedModelId,
+                                catalog = persistedModels,
+                                preferCandidateIfValid = true,
+                            )
+                        } else if (persistedModels.any {
                                 it.id == state.selectedModelId && it.providerProfileId == state.selectedProviderProfileId
                             }
                         ) {
@@ -204,21 +256,37 @@ class TrayiViewModel(
                     }
                 }
 
+                // Publish hydrated profiles immediately so initial UI renders without waiting on async discovery
+                _uiState.update { state ->
+                    val validProfile = hydratedProfiles.firstOrNull { it.id == state.selectedProviderProfileId }
+                        ?: hydratedProfiles.firstOrNull()
+                    val validProfileId = validProfile?.id ?: DevelopmentMockProvider.PROFILE_ID
+                    state.copy(
+                        providerProfiles = hydratedProfiles,
+                        selectedProviderProfileId = validProfileId,
+                    )
+                }
+
                 // Refresh catalog entries from adapters and persist into Room model_catalog;
                 // preserve existing cached Room models for any profile whose live discovery fails offline.
+                // Skip redundant network discovery for profiles whose discovery-relevant config has not changed
+                // and already have cached models (manual Refresh Models and Test Connection always refresh live).
                 // For Ollama (which requires no API key), avoid unsolicited startup network probes that
                 // could hang when the user is away from their LAN; refresh live via Test Connection or Refresh Models.
                 val existingCachedModels = _uiState.value.availableModels
                 val discovered = mutableListOf<ModelInfo>()
+                val activeProfileIds = hydratedProfiles.mapTo(mutableSetOf()) { it.id }
+                discoveredProfileFingerprints.keys.retainAll(activeProfileIds)
+
                 for (profile in hydratedProfiles) {
+                    val cachedForProfile = existingCachedModels.filter { it.providerProfileId == profile.id }
                     if (profile.providerType == ProviderType.OLLAMA) {
-                        val cachedForOllama = existingCachedModels.filter { it.providerProfileId == profile.id }
                         val configuredId = profile.defaultModelId.trim().ifBlank { OllamaProvider.FALLBACK_MODEL_ID }
-                        val isStaleFallback = cachedForOllama.size == 1 &&
-                            cachedForOllama.first().description.startsWith("Configured default Ollama model.") &&
-                            cachedForOllama.first().id != configuredId
-                        if (cachedForOllama.isNotEmpty() && !isStaleFallback) {
-                            discovered.addAll(cachedForOllama)
+                        val isStaleFallback = cachedForProfile.size == 1 &&
+                            cachedForProfile.first().description.startsWith("Configured default Ollama model.") &&
+                            cachedForProfile.first().id != configuredId
+                        if (cachedForProfile.isNotEmpty() && !isStaleFallback) {
+                            discovered.addAll(cachedForProfile)
                         } else {
                             val fallback = OllamaProvider.fallbackModelsFor(profile)
                             discovered.addAll(fallback)
@@ -226,38 +294,48 @@ class TrayiViewModel(
                                 container.repository.replaceModelsForProfile(profile.id, fallback)
                             }
                         }
+                        discoveredProfileFingerprints[profile.id] = profileDiscoveryFingerprint(profile)
                         continue
                     }
+
+                    val fingerprint = profileDiscoveryFingerprint(profile)
+                    val alreadyDiscoveredUnchanged = discoveredProfileFingerprints[profile.id] == fingerprint &&
+                        cachedForProfile.isNotEmpty()
+                    if (alreadyDiscoveredUnchanged) {
+                        discovered.addAll(cachedForProfile)
+                        continue
+                    }
+
                     val adapter = container.providerRegistry.resolve(profile)
                     adapter.discoverModels(profile).onSuccess { models ->
+                        discoveredProfileFingerprints[profile.id] = fingerprint
                         if (models.isNotEmpty()) {
                             discovered.addAll(models)
                             runCatching {
                                 container.repository.replaceModelsForProfile(profile.id, models)
                             }
                         } else {
-                            discovered.addAll(existingCachedModels.filter { it.providerProfileId == profile.id })
+                            discovered.addAll(cachedForProfile)
                         }
                     }.onFailure {
-                        discovered.addAll(existingCachedModels.filter { it.providerProfileId == profile.id })
+                        discovered.addAll(cachedForProfile)
                     }
                 }
 
                 _uiState.update { state ->
-                    val validProfileId = if (hydratedProfiles.any { it.id == state.selectedProviderProfileId }) {
-                        state.selectedProviderProfileId
-                    } else {
-                        hydratedProfiles.firstOrNull()?.id ?: DevelopmentMockProvider.PROFILE_ID
-                    }
+                    val validProfile = hydratedProfiles.firstOrNull { it.id == state.selectedProviderProfileId }
+                        ?: hydratedProfiles.firstOrNull()
+                    val validProfileId = validProfile?.id ?: DevelopmentMockProvider.PROFILE_ID
                     val effectiveModels = discovered.ifEmpty { state.availableModels }
-                    val validModelId = if (effectiveModels.any {
-                            it.id == state.selectedModelId && it.providerProfileId == validProfileId
-                        }
-                    ) {
-                        state.selectedModelId
+                    val validModelId = if (validProfile != null) {
+                        resolveSafeModelIdForProfile(
+                            profile = validProfile,
+                            candidateModelId = state.selectedModelId,
+                            catalog = effectiveModels,
+                            preferCandidateIfValid = true,
+                        )
                     } else {
-                        effectiveModels.firstOrNull { it.providerProfileId == validProfileId }?.id
-                            ?: "mock/trayi-fast"
+                        "mock/trayi-fast"
                     }
                     state.copy(
                         providerProfiles = hydratedProfiles,
@@ -272,6 +350,196 @@ class TrayiViewModel(
 
     fun onComposerTextChanged(text: String) {
         _uiState.update { it.copy(composerText = text) }
+    }
+
+    fun dismissAttachmentNotice() {
+        _uiState.update { it.copy(attachmentNotice = null) }
+    }
+
+    /**
+     * Stages one or more selected [AttachmentSource] items for background processing on [Dispatchers.IO].
+     * Enforces per-message attachment limits, deduplicates identical sources/hashes, and isolates
+     * each file so one bad file never disrupts valid attachments.
+     */
+    fun stageAttachmentSources(sources: List<AttachmentSource>) {
+        if (sources.isEmpty()) return
+        val limits = container.attachmentCoordinator.limits
+        val current = _uiState.value.stagedAttachments
+        val remainingSlots = (limits.maxAttachmentsPerMessage - current.size).coerceAtLeast(0)
+        if (remainingSlots <= 0) {
+            _uiState.update {
+                it.copy(
+                    attachmentNotice = "You can attach up to ${limits.maxAttachmentsPerMessage} files per message. Remove an attachment to add another.",
+                )
+            }
+            return
+        }
+
+        val existingSourceIds = current.mapTo(mutableSetOf()) { it.sourceId }
+        val accepted = mutableListOf<AttachmentSource>()
+        var skippedDuplicates = 0
+        var skippedOverflow = 0
+
+        for (src in sources) {
+            if (src.sourceId in existingSourceIds) {
+                skippedDuplicates++
+                continue
+            }
+            if (accepted.size >= remainingSlots) {
+                skippedOverflow++
+                continue
+            }
+            existingSourceIds += src.sourceId
+            accepted += src
+        }
+
+        val noticeParts = mutableListOf<String>()
+        if (skippedDuplicates > 0) {
+            noticeParts += "$skippedDuplicates duplicate file(s) skipped."
+        }
+        if (skippedOverflow > 0) {
+            noticeParts += "$skippedOverflow file(s) skipped (max ${limits.maxAttachmentsPerMessage} per message)."
+        }
+        if (noticeParts.isNotEmpty()) {
+            _uiState.update { it.copy(attachmentNotice = noticeParts.joinToString(" ")) }
+        } else {
+            _uiState.update { it.copy(attachmentNotice = null) }
+        }
+
+        for (src in accepted) {
+            val attachmentId = "att-${UUID.randomUUID()}"
+            val placeholder = ComposerAttachment(
+                id = attachmentId,
+                sourceId = src.sourceId,
+                fileName = AttachmentValidatorAndMimeDetector.sanitizeFileName(src.displayName),
+                mimeType = src.declaredMimeType ?: "application/octet-stream",
+                category = AttachmentCategory.DOCUMENT,
+                sizeBytes = src.declaredSizeBytes ?: 0L,
+                state = AttachmentProcessingState.PROCESSING,
+                sourceRef = src,
+            )
+            _uiState.update { state ->
+                state.copy(stagedAttachments = state.stagedAttachments + placeholder)
+            }
+            launchAttachmentProcessing(attachmentId, src)
+        }
+    }
+
+    fun retryStagedAttachment(attachmentId: String) {
+        val existing = _uiState.value.stagedAttachments.firstOrNull { it.id == attachmentId } ?: return
+        val source = existing.sourceRef ?: run {
+            _uiState.update {
+                it.copy(attachmentNotice = "Please pick '${existing.fileName}' again from the file picker.")
+            }
+            return
+        }
+        attachmentJobs.remove(attachmentId)?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                attachmentNotice = null,
+                stagedAttachments = state.stagedAttachments.map { item ->
+                    if (item.id == attachmentId) {
+                        item.copy(
+                            state = AttachmentProcessingState.PROCESSING,
+                            errorMessage = null,
+                        )
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
+        launchAttachmentProcessing(attachmentId, source)
+    }
+
+    fun removeStagedAttachment(attachmentId: String) {
+        attachmentJobs.remove(attachmentId)?.cancel()
+        val removed = _uiState.value.stagedAttachments.firstOrNull { it.id == attachmentId }
+        _uiState.update { state ->
+            state.copy(
+                stagedAttachments = state.stagedAttachments.filterNot { it.id == attachmentId },
+            )
+        }
+        if (removed != null) {
+            val paths = buildList {
+                add(removed.managedFilePath)
+                add(removed.previewFilePath)
+                addAll(removed.derivedImagePaths)
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                container.attachmentCoordinator.storageManager.deleteManagedPaths(paths)
+            }
+        }
+    }
+
+    fun clearStagedAttachments() {
+        attachmentJobs.values.forEach { it.cancel() }
+        attachmentJobs.clear()
+        val toClean = _uiState.value.stagedAttachments
+        _uiState.update { it.copy(stagedAttachments = emptyList(), attachmentNotice = null) }
+        if (toClean.isNotEmpty()) {
+            val paths = toClean.flatMap { att ->
+                listOf(att.managedFilePath, att.previewFilePath) + att.derivedImagePaths
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                container.attachmentCoordinator.storageManager.deleteManagedPaths(paths)
+            }
+        }
+    }
+
+    private fun launchAttachmentProcessing(attachmentId: String, source: AttachmentSource) {
+        val job = viewModelScope.launch {
+            try {
+                val processed = container.attachmentCoordinator.processSource(
+                    source = source,
+                    attachmentId = attachmentId,
+                )
+                // If removed while processing, discard & clean up immediately
+                if (_uiState.value.stagedAttachments.none { it.id == attachmentId }) {
+                    withContext(Dispatchers.IO) {
+                        container.attachmentCoordinator.storageManager.deleteManagedPaths(
+                            listOf(processed.managedFilePath, processed.previewFilePath) + processed.derivedImagePaths,
+                        )
+                    }
+                    return@launch
+                }
+
+                // Content-hash deduplication against other READY staged attachments
+                val hash = processed.contentSha256Prefix
+                val duplicateExists = processed.state == AttachmentProcessingState.READY &&
+                    !hash.isNullOrBlank() &&
+                    _uiState.value.stagedAttachments.any {
+                        it.id != attachmentId &&
+                            it.state == AttachmentProcessingState.READY &&
+                            it.contentSha256Prefix == hash
+                    }
+                if (duplicateExists) {
+                    withContext(Dispatchers.IO) {
+                        container.attachmentCoordinator.storageManager.deleteManagedPaths(
+                            listOf(processed.managedFilePath, processed.previewFilePath) + processed.derivedImagePaths,
+                        )
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            stagedAttachments = state.stagedAttachments.filterNot { it.id == attachmentId },
+                            attachmentNotice = "'${processed.fileName}' matches an already attached file and was skipped.",
+                        )
+                    }
+                    return@launch
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        stagedAttachments = state.stagedAttachments.map { item ->
+                            if (item.id == attachmentId) processed else item
+                        },
+                    )
+                }
+            } finally {
+                attachmentJobs.remove(attachmentId)
+            }
+        }
+        attachmentJobs[attachmentId] = job
     }
 
     fun onSearchQueryChanged(query: String) {
@@ -331,29 +599,76 @@ class TrayiViewModel(
     fun selectConversation(conversationId: String) {
         if (_uiState.value.activeConversationId == conversationId) return
         stopGeneration()
-        val conv = _uiState.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        val state = _uiState.value
+        val conv = state.conversations.firstOrNull { it.id == conversationId } ?: return
+        val existingProfile = state.providerProfiles.firstOrNull { it.id == conv.activeProviderProfileId }
+        val targetProfileId = existingProfile?.id ?: DevelopmentMockProvider.PROFILE_ID
+        val targetModelId = when {
+            existingProfile != null && conv.activeModelId.isNotBlank() -> conv.activeModelId
+            existingProfile != null -> resolveSafeModelIdForProfile(
+                profile = existingProfile,
+                candidateModelId = conv.activeModelId,
+                catalog = state.availableModels,
+                preferCandidateIfValid = true,
+            )
+            else -> "mock/trayi-fast"
+        }
         _uiState.update {
             it.copy(
                 activeConversationId = conv.id,
-                selectedProviderProfileId = conv.activeProviderProfileId,
-                selectedModelId = conv.activeModelId,
+                selectedProviderProfileId = targetProfileId,
+                selectedModelId = targetModelId,
                 generationState = GenerationState.Idle,
             )
         }
     }
 
+    /**
+     * Switches the active provider safely and resolves a model strictly belonging to
+     * [profileId] (never silently retaining a model ID belonging to a different provider).
+     */
+    fun selectProvider(profileId: String) {
+        val state = _uiState.value
+        val targetProfile = state.providerProfiles.firstOrNull { it.id == profileId } ?: return
+        val keepCurrent = state.selectedProviderProfileId == profileId
+        val safeModelId = resolveSafeModelIdForProfile(
+            profile = targetProfile,
+            candidateModelId = if (keepCurrent) state.selectedModelId else targetProfile.defaultModelId,
+            catalog = state.availableModels,
+            preferCandidateIfValid = true,
+        )
+        selectModel(profileId = targetProfile.id, modelId = safeModelId)
+    }
+
     fun selectModel(profileId: String, modelId: String) {
-        _uiState.update { state ->
-            state.copy(
+        val state = _uiState.value
+        val targetProfile = state.providerProfiles.firstOrNull { it.id == profileId }
+        if (state.providerProfiles.isNotEmpty() && targetProfile == null) {
+            return
+        }
+        val safeModelId = if (targetProfile != null) {
+            resolveSafeModelIdForProfile(
+                profile = targetProfile,
+                candidateModelId = modelId,
+                catalog = state.availableModels,
+                preferCandidateIfValid = true,
+            )
+        } else {
+            modelId.trim()
+        }
+        if (safeModelId.isBlank()) return
+
+        _uiState.update { current ->
+            current.copy(
                 selectedProviderProfileId = profileId,
-                selectedModelId = modelId,
+                selectedModelId = safeModelId,
             )
         }
         val activeConvId = _uiState.value.activeConversationId
         val updatedSettings = lastLoadedSettings.copy(
             themePreference = _uiState.value.themePreference,
             selectedProviderProfileId = profileId,
-            selectedModelId = modelId,
+            selectedModelId = safeModelId,
             updatedAtEpochMs = System.currentTimeMillis(),
         )
         viewModelScope.launch {
@@ -361,7 +676,7 @@ class TrayiViewModel(
             if (activeConvId != null) {
                 // Preserve existing messages while updating active model on the current conversation
                 runCatching {
-                    container.repository.updateConversationActiveModel(activeConvId, profileId, modelId)
+                    container.repository.updateConversationActiveModel(activeConvId, profileId, safeModelId)
                 }
             }
         }
@@ -418,17 +733,67 @@ class TrayiViewModel(
         }
 
         val prompt = (overridePrompt ?: currentState.composerText).trim()
-        if (prompt.isEmpty()) return
+        val stagedForSend = if (isRetry) emptyList() else currentState.stagedAttachments
+
+        if (!isRetry) {
+            if (prompt.isEmpty() && stagedForSend.isEmpty()) return
+            if (stagedForSend.any { it.state == AttachmentProcessingState.PROCESSING }) {
+                _uiState.update {
+                    it.copy(attachmentNotice = "Wait for attachments to finish processing before sending.")
+                }
+                return
+            }
+            val failedItem = stagedForSend.firstOrNull { it.state == AttachmentProcessingState.FAILED }
+            if (failedItem != null) {
+                _uiState.update {
+                    it.copy(
+                        attachmentNotice = failedItem.errorMessage
+                            ?: "Remove or retry '${failedItem.fileName}' before sending.",
+                    )
+                }
+                return
+            }
+        }
 
         val profile = currentState.selectedProfile ?: return
         val model = currentState.selectedModel ?: return
 
+        if (!isRetry && stagedForSend.isNotEmpty()) {
+            for (att in stagedForSend) {
+                val compat = AttachmentCapabilityResolver.assessStagedAttachmentForModel(
+                    attachment = att,
+                    providerType = profile.providerType,
+                    model = model,
+                    limits = container.attachmentCoordinator.limits,
+                )
+                if (!compat.isSupported) {
+                    _uiState.update {
+                        it.copy(
+                            attachmentNotice = compat.warningOrBlockReason
+                                ?: "'${att.fileName}' is not supported by ${model.displayName}.",
+                        )
+                    }
+                    return
+                }
+            }
+        }
+
         val myToken = UUID.randomUUID().toString()
         activeGenerationToken = myToken
+
+        val titleSeed = prompt.ifBlank {
+            when {
+                stagedForSend.size == 1 -> "File: ${stagedForSend.first().fileName}"
+                stagedForSend.size > 1 -> "${stagedForSend.size} files: ${stagedForSend.first().fileName}"
+                else -> "Attachment analysis"
+            }
+        }
 
         _uiState.update {
             it.copy(
                 composerText = if (overridePrompt == null) "" else it.composerText,
+                stagedAttachments = if (!isRetry) emptyList() else it.stagedAttachments,
+                attachmentNotice = null,
                 generationState = GenerationState.Submitting,
             )
         }
@@ -438,11 +803,11 @@ class TrayiViewModel(
             val baseConversation = currentState.activeConversation ?: container.repository.createConversation(
                 providerProfileId = profile.id,
                 modelId = model.id,
-                title = generateLocalTitle(prompt),
+                title = generateLocalTitle(titleSeed),
             )
 
             val updatedTitle = if (baseConversation.title == "New conversation" || baseConversation.messages.isEmpty()) {
-                generateLocalTitle(prompt)
+                generateLocalTitle(titleSeed)
             } else {
                 baseConversation.title
             }
@@ -450,11 +815,57 @@ class TrayiViewModel(
             val userMessage = if (isRetry) {
                 null
             } else {
+                val promotedRefs = if (stagedForSend.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        stagedForSend.map { att ->
+                            val promoted = container.attachmentCoordinator.storageManager.promoteToConversation(
+                                conversationId = baseConversation.id,
+                                managedFilePath = att.managedFilePath,
+                                previewFilePath = att.previewFilePath,
+                                derivedImagePaths = att.derivedImagePaths,
+                            )
+                            val compat = AttachmentCapabilityResolver.assessStagedAttachmentForModel(
+                                attachment = att,
+                                providerType = profile.providerType,
+                                model = model,
+                                limits = container.attachmentCoordinator.limits,
+                            )
+                            MessagePart.AttachmentRef(
+                                id = att.id,
+                                fileName = att.fileName,
+                                mimeType = att.mimeType,
+                                sizeBytes = att.sizeBytes,
+                                category = att.category.name,
+                                managedFilePath = promoted.managedFilePath,
+                                previewFilePath = promoted.previewFilePath,
+                                extractedText = att.extractedText,
+                                derivedImagePaths = promoted.derivedImagePaths,
+                                isTruncated = att.isTruncated,
+                                truncationNote = att.truncationNote,
+                                pageCount = att.pageCount,
+                                durationMs = att.durationMs,
+                                deliverySummary = compat.statusLabel,
+                                isManagedFileAvailable = promoted.managedFilePath != null || !att.extractedText.isNullOrBlank(),
+                            )
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val messageParts = buildList<MessagePart> {
+                    if (prompt.isNotBlank()) {
+                        add(MessagePart.Text(prompt))
+                    }
+                    addAll(promotedRefs)
+                }
+
                 ChatMessage(
                     id = "msg_u_${UUID.randomUUID()}",
                     conversationId = baseConversation.id,
                     role = MessageRole.USER,
                     content = prompt,
+                    parts = messageParts,
                     status = MessageStatus.COMPLETED,
                     createdAtEpochMs = now,
                 )
@@ -662,9 +1073,11 @@ class TrayiViewModel(
             _uiState.update { it.copy(testingProfileId = profileId) }
             val adapter = container.providerRegistry.resolve(profile)
             var result = adapter.testConnection(profile)
+            var refreshError: String? = null
             if (result.success) {
                 adapter.discoverModels(profile)
                     .onSuccess { refreshedModels ->
+                        discoveredProfileFingerprints[profile.id] = profileDiscoveryFingerprint(profile)
                         if (refreshedModels.isNotEmpty()) {
                             runCatching {
                                 container.repository.replaceModelsForProfile(profile.id, refreshedModels)
@@ -674,15 +1087,25 @@ class TrayiViewModel(
                     .onFailure { err ->
                         val reason = (err as? ProviderError)?.userMessage
                             ?: "Model discovery failed; previously cached models were preserved."
+                        refreshError = reason
                         result = result.copy(
                             detail = "${result.detail} Model refresh skipped: $reason",
                         )
                     }
             }
             _uiState.update { state ->
+                val errorText = refreshError
+                val updatedRefreshErrors = if (errorText != null) {
+                    state.modelRefreshErrors + (profileId to errorText)
+                } else if (result.success) {
+                    state.modelRefreshErrors - profileId
+                } else {
+                    state.modelRefreshErrors
+                }
                 state.copy(
                     testingProfileId = null,
                     connectionTestResults = state.connectionTestResults + (profileId to result),
+                    modelRefreshErrors = updatedRefreshErrors,
                 )
             }
         }
@@ -695,10 +1118,16 @@ class TrayiViewModel(
     fun refreshProviderModels(profileId: String) {
         val profile = _uiState.value.providerProfiles.firstOrNull { it.id == profileId } ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(refreshingModelsProfileId = profileId) }
+            _uiState.update {
+                it.copy(
+                    refreshingModelsProfileId = profileId,
+                    modelRefreshErrors = it.modelRefreshErrors - profileId,
+                )
+            }
             val adapter = container.providerRegistry.resolve(profile)
             adapter.discoverModels(profile)
                 .onSuccess { models ->
+                    discoveredProfileFingerprints[profile.id] = profileDiscoveryFingerprint(profile)
                     if (models.isNotEmpty()) {
                         runCatching {
                             container.repository.replaceModelsForProfile(profile.id, models)
@@ -713,6 +1142,9 @@ class TrayiViewModel(
                         ?: EndpointValidator.redactSecretsInText(
                             err.message ?: "Model discovery failed. Cached models were preserved.",
                         )
+                    _uiState.update {
+                        it.copy(modelRefreshErrors = it.modelRefreshErrors + (profileId to safeMsg))
+                    }
                     showMessage("Model refresh failed (cached models preserved): $safeMsg")
                 }
             _uiState.update { it.copy(refreshingModelsProfileId = null) }
@@ -823,6 +1255,7 @@ class TrayiViewModel(
                     selectedProviderProfileId = if (resetToMock) DevelopmentMockProvider.PROFILE_ID else state.selectedProviderProfileId,
                     selectedModelId = if (resetToMock) "mock/trayi-fast" else state.selectedModelId,
                     connectionTestResults = state.connectionTestResults - profileId,
+                    modelRefreshErrors = state.modelRefreshErrors - profileId,
                     snackbarMessage = "Deleted ${profile.displayName} profile",
                 )
             }
@@ -841,6 +1274,64 @@ class TrayiViewModel(
         }
     }
 
+    private fun profileDiscoveryFingerprint(profile: ProviderProfile): String {
+        val headersPart = profile.customHeaders.entries
+            .sortedBy { it.key }
+            .joinToString(";") { "${it.key}=${it.value}" }
+        return listOf(
+            profile.providerType.name,
+            profile.baseUrl.trim(),
+            profile.defaultModelId.trim(),
+            profile.credentialRef?.keyAlias.orEmpty(),
+            (profile.credentialRef?.hasStoredSecret == true).toString(),
+            headersPart,
+        ).joinToString("|")
+    }
+
+    /**
+     * Resolves a model ID strictly scoped to [profile]. Never silently selects a model
+     * belonging exclusively to a different provider profile.
+     */
+    internal fun resolveSafeModelIdForProfile(
+        profile: ProviderProfile,
+        candidateModelId: String,
+        catalog: List<ModelInfo>,
+        preferCandidateIfValid: Boolean,
+    ): String {
+        val trimmedCandidate = candidateModelId.trim()
+        val profileModels = catalog.filter { it.providerProfileId == profile.id }
+        val configuredDefault = profile.defaultModelId.trim()
+
+        if (preferCandidateIfValid && trimmedCandidate.isNotEmpty()) {
+            // Exact match inside this profile's own catalog is always valid
+            if (profileModels.any { it.id == trimmedCandidate }) {
+                return trimmedCandidate
+            }
+            // If this profile's catalog is empty (before discovery), accept the candidate ONLY
+            // if it matches the profile's default or does not belong to another profile's catalog.
+            if (profileModels.isEmpty()) {
+                val ownedByAnotherProfile = catalog.any {
+                    it.providerProfileId != profile.id && it.id == trimmedCandidate
+                }
+                if (!ownedByAnotherProfile || trimmedCandidate == configuredDefault) {
+                    return trimmedCandidate
+                }
+            }
+        }
+
+        // Prefer the profile's configured default if present in its catalog
+        if (configuredDefault.isNotEmpty() && profileModels.any { it.id == configuredDefault }) {
+            return configuredDefault
+        }
+        // Otherwise use the first model belonging strictly to this profile
+        profileModels.firstOrNull()?.let { return it.id }
+
+        // Final fallback: profile's configured default or provider blueprint default (never another provider's model)
+        return configuredDefault.ifEmpty {
+            PendingMilestoneAdapter.defaultBlueprintModelId(profile.providerType)
+        }
+    }
+
     private fun generateLocalTitle(prompt: String): String {
         val cleaned = prompt.replace(Regex("\\s+"), " ").trim()
         return if (cleaned.length <= 40) cleaned else cleaned.take(39) + "…"
@@ -848,6 +1339,9 @@ class TrayiViewModel(
 
     override fun onCleared() {
         stopGeneration()
+        attachmentJobs.values.forEach { it.cancel() }
+        attachmentJobs.clear()
+        runCatching { container.attachmentCoordinator.storageManager.clearAllStagingFiles() }
         super.onCleared()
     }
 

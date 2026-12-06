@@ -110,6 +110,7 @@ class OpenAiCompatibleProviderTest {
         )
         var capturedAuthHeader: String? = null
         var capturedCustomHeader: String? = null
+        var capturedBody = ""
 
         val ssePayload = """
             : keep-alive comment
@@ -126,15 +127,27 @@ class OpenAiCompatibleProviderTest {
         val client = mockClient { req ->
             capturedAuthHeader = req.header("Authorization")
             capturedCustomHeader = req.header("X-Client-Name")
+            val buf = Buffer()
+            req.body?.writeTo(buf)
+            capturedBody = buf.readUtf8()
             assertEquals("https://api.example.com/v1/chat/completions", req.url.toString())
             buildResponse(req, 200, "text/event-stream; charset=utf-8", ssePayload)
         }
 
         val provider = OpenAiCompatibleProvider(vault, client, Dispatchers.Unconfined)
-        val chunks = provider.streamChat(profile, testModel(profile), testMessages()).toList()
+        val chunks = provider.streamChat(
+            profile,
+            testModel(profile),
+            testMessages(),
+            com.example.trayi.ai.contracts.GenerationConfig(temperature = 0.5f, maxOutputTokens = 256),
+        ).toList()
 
         assertEquals("Bearer $fakeApiKey", capturedAuthHeader)
         assertEquals("TrayiTest", capturedCustomHeader)
+        // Conservative backward-compatible schema: uses max_tokens and omits stream_options
+        assertTrue(capturedBody.contains("\"max_tokens\":256"))
+        assertFalse(capturedBody.contains("\"max_completion_tokens\""))
+        assertFalse(capturedBody.contains("\"stream_options\""))
 
         val fullText = chunks.joinToString("") { it.deltaText }
         assertEquals("Hello from Trayi!", fullText)

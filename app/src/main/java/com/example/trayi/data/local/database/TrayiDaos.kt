@@ -91,6 +91,15 @@ interface ConversationDao {
     @Query("DELETE FROM messages WHERE conversation_id = :conversationId")
     suspend fun deleteMessagesForConversation(conversationId: String)
 
+    @Upsert
+    suspend fun upsertAttachments(attachments: List<MessageAttachmentEntity>)
+
+    @Query("SELECT * FROM message_attachments WHERE message_id = :messageId ORDER BY created_at_epoch_ms ASC")
+    suspend fun getAttachmentsForMessageOnce(messageId: String): List<MessageAttachmentEntity>
+
+    @Query("DELETE FROM message_attachments WHERE message_id = :messageId")
+    suspend fun deleteAttachmentsForMessage(messageId: String)
+
     /**
      * Process-death recovery: removes empty abandoned STREAMING placeholders so blank
      * assistant bubbles never linger after a crash or process kill.
@@ -149,6 +158,9 @@ interface ModelCatalogDao {
 
     @Query("SELECT * FROM model_catalog ORDER BY is_development_mock DESC, display_name ASC")
     fun observeModelCatalog(): Flow<List<ModelCatalogEntity>>
+
+    @Query("SELECT * FROM model_catalog WHERE provider_profile_id = :profileId ORDER BY display_name ASC")
+    fun observeModelsForProfile(profileId: String): Flow<List<ModelCatalogEntity>>
 
     @Query("SELECT * FROM model_catalog WHERE provider_profile_id = :profileId ORDER BY display_name ASC")
     suspend fun getModelsForProfileOnce(profileId: String): List<ModelCatalogEntity>

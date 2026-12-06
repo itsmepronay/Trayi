@@ -755,8 +755,15 @@ class AnthropicClaudeProviderTest {
         assertEquals("Claude Opus 4", models[0].displayName)
         assertEquals("Claude Sonnet 4", models[1].displayName)
         assertEquals("Claude 3.5 Haiku", models[2].displayName)
-        // Honest capability metadata for current text-only chat contract
-        assertTrue(models.all { it.capabilities.supportsStreaming && !it.capabilities.supportsVision && !it.capabilities.supportsToolCalling })
+        // Honest capability metadata for Claude 3/4 streaming + native vision & PDF support
+        assertTrue(
+            models.all {
+                it.capabilities.supportsStreaming &&
+                    it.capabilities.supportsVision &&
+                    it.capabilities.supportsPdfInput &&
+                    !it.capabilities.supportsToolCalling
+            },
+        )
     }
 
     @Test

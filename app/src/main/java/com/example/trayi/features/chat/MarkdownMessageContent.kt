@@ -17,10 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconSize
+import com.example.ui.icons.TrayiIcons
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalTrayiColors
 import com.example.ui.theme.TrayiCodeTextStyle
@@ -218,11 +218,11 @@ private fun CodeBlockCard(
                     onClick = { onCopyCode(code) },
                     modifier = Modifier.testTag("copy_code_button_$index"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
+                    TrayiIcon(
+                        icon = TrayiIcons.Copy,
                         contentDescription = stringResource(R.string.chat_copy_code),
+                        size = TrayiIconSize.Compact,
                         tint = trayiColors.codeText,
-                        modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(

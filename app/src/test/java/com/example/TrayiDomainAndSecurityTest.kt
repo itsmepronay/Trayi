@@ -223,6 +223,25 @@ class TrayiDomainAndSecurityTest {
             ),
         )
         assertTrue(openRouterSafeHeaders.isValid)
+
+        // Native OpenAI optional non-secret org/project headers are permitted; sk-proj keys are blocked & redacted
+        val openAiSafeHeaders = EndpointValidator.validateCustomHeaders(
+            mapOf(
+                "OpenAI-Organization" to "org-trayi123456",
+                "OpenAI-Project" to "proj_trayi789012",
+            ),
+        )
+        assertTrue(openAiSafeHeaders.isValid)
+
+        val openAiSecretInHeader = EndpointValidator.validateCustomHeaders(
+            mapOf("OpenAI-Organization" to "sk-proj-FakeOpenAiSecretValue1234567890"),
+        )
+        assertFalse(openAiSecretInHeader.isValid)
+
+        val redactedOpenAiProjText = EndpointValidator.redactSecretsInText(
+            "OpenAI rejected key sk-proj-FakeOpenAiSecretValue1234567890",
+        )
+        assertFalse(redactedOpenAiProjText.contains("sk-proj-FakeOpenAiSecretValue1234567890"))
     }
 
     @Test
@@ -332,14 +351,14 @@ class TrayiDomainAndSecurityTest {
         val mockProfile = DevelopmentMockProvider.defaultProfile()
         assertTrue(registry.resolve(mockProfile).isDevelopmentMock)
 
-        // Verify default DI container registers Mock, OpenAI-Compatible, native Gemini, native Claude, native OpenRouter, and native Ollama
+        // Verify default DI container registers Mock, Native OpenAI, OpenAI-Compatible, Gemini, Claude, OpenRouter, and Ollama
         val container = com.example.trayi.di.TrayiContainer()
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.DEVELOPMENT_MOCK))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI_COMPATIBLE))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.GEMINI))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.ANTHROPIC))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENROUTER))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OLLAMA))
-        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI))
     }
 }

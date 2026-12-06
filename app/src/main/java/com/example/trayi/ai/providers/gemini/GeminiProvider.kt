@@ -16,6 +16,10 @@ import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
+import com.example.trayi.ai.providers.openai_compatible.OpenAiStyleTransportSupport
+import com.example.trayi.attachments.AttachmentCapabilityResolver
+import com.example.trayi.attachments.ResolvedAttachmentPayload
+import com.example.trayi.attachments.ResolvedMessagePayload
 import com.example.trayi.core.security.EndpointValidator
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonEncodingException
@@ -161,15 +165,18 @@ class GeminiProvider(
         }
 
         val normalizedModelId = normalizeAndValidateModelId(model.id)
-        validateSupportedMessageParts(messages)
+        val resolvedMessages = AttachmentCapabilityResolver.resolveConversationMessages(
+            messages = messages,
+            providerType = ProviderType.GEMINI,
+            model = model,
+        )
 
-        val payloadJson = buildGenerateContentRequestJson(messages, config)
+        val payloadJson = buildResolvedGenerateContentRequestJson(resolvedMessages, config)
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
-        if (payloadBytes.size > EndpointValidator.MAX_REQUEST_BODY_BYTES) {
-            throw ProviderError.InvalidEndpointConfig(
-                "Conversation payload exceeds the ${EndpointValidator.MAX_REQUEST_BODY_BYTES / 1024} KB request limit.",
-            )
-        }
+        OpenAiStyleTransportSupport.enforcePayloadSizeLimit(
+            payloadBytes = payloadBytes,
+            hasBinaryPayloads = resolvedMessages.any { it.hasBinaryPayloads },
+        )
 
         val targetUrl = buildStreamGenerateContentUrl(urlCheck.normalizedUrl, normalizedModelId)
         val activeCallRef = AtomicReference<Call?>(null)
@@ -1153,14 +1160,7 @@ class GeminiProvider(
             providerType = ProviderType.GEMINI,
             displayName = displayName?.takeIf { it.isNotBlank() } ?: cleanId,
             description = description.take(240),
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                // Text-only chat contract in Milestone 4A; attachments are explicitly unsupported
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-                contextWindowTokens = inputTokenLimit,
-            ),
+            capabilities = capabilitiesForGeminiModel(cleanId, inputTokenLimit),
             isDevelopmentMock = false,
         )
     }
@@ -1179,12 +1179,7 @@ class GeminiProvider(
             providerType = ProviderType.GEMINI,
             displayName = configuredId,
             description = "Configured default model on ${profile.displayName}.",
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-            ),
+            capabilities = capabilitiesForGeminiModel(configuredId, null),
             isDevelopmentMock = false,
         )
         return listOf(configured) + discovered
@@ -1193,21 +1188,42 @@ class GeminiProvider(
     /**
      * Builds the native Gemini `GenerateContentRequest` JSON payload:
      * - Top-level `systemInstruction` (combining `config.systemPrompt` and any `MessageRole.SYSTEM` entries)
-     * - `contents` array with native `"user"` and `"model"` roles and `parts: [{ "text": ... }]`
+     * - `contents` array with native `"user"` and `"model"` roles and multimodal `parts`
+     *   (`text` and `inlineData` for images, PDF, audio, and video)
      * - Optional `generationConfig` (`temperature`, `maxOutputTokens`) only when explicitly set
      */
     internal fun buildGenerateContentRequestJson(
         messages: List<ChatMessage>,
         config: GenerationConfig,
     ): String {
+        val resolved = messages.map { msg ->
+            ResolvedMessagePayload(
+                message = msg,
+                userText = msg.content,
+                attachments = emptyList(),
+            )
+        }
+        return buildResolvedGenerateContentRequestJson(resolved, config)
+    }
+
+    internal fun buildResolvedGenerateContentRequestJson(
+        resolvedMessages: List<ResolvedMessagePayload>,
+        config: GenerationConfig,
+    ): String {
         val systemTexts = mutableListOf<String>()
         config.systemPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { systemTexts.add(it) }
-        messages
-            .filter { it.role == MessageRole.SYSTEM && it.status == MessageStatus.COMPLETED && it.content.isNotBlank() }
-            .forEach { systemTexts.add(it.content.trim()) }
+        resolvedMessages
+            .filter {
+                it.message.role == MessageRole.SYSTEM &&
+                    it.message.status == MessageStatus.COMPLETED &&
+                    it.userText.isNotBlank()
+            }
+            .forEach { systemTexts.add(it.userText.trim()) }
 
-        val conversationTurns = messages.filter {
-            it.role != MessageRole.SYSTEM && it.status == MessageStatus.COMPLETED && it.content.isNotBlank()
+        val conversationTurns = resolvedMessages.filter {
+            it.message.role != MessageRole.SYSTEM &&
+                it.message.status == MessageStatus.COMPLETED &&
+                (it.userText.isNotBlank() || it.attachments.isNotEmpty())
         }
         if (conversationTurns.isEmpty()) {
             throw ProviderError.InvalidEndpointConfig("Cannot send an empty conversation to Google Gemini.")
@@ -1231,20 +1247,58 @@ class GeminiProvider(
 
             writer.name("contents")
             writer.beginArray()
-            for (msg in conversationTurns) {
+            for (resolved in conversationTurns) {
                 writer.beginObject()
                 writer.name("role").value(
-                    when (msg.role) {
+                    when (resolved.message.role) {
                         MessageRole.USER -> "user"
                         MessageRole.ASSISTANT -> "model"
-                        MessageRole.SYSTEM -> "user" // already filtered out above
+                        MessageRole.SYSTEM -> "user"
                     },
                 )
                 writer.name("parts")
                 writer.beginArray()
-                writer.beginObject()
-                writer.name("text").value(msg.content)
-                writer.endObject()
+                if (resolved.userText.isNotBlank()) {
+                    writer.beginObject()
+                    writer.name("text").value(resolved.userText)
+                    writer.endObject()
+                }
+                for (att in resolved.attachments) {
+                    when (att) {
+                        is ResolvedAttachmentPayload.TextBlock -> {
+                            writer.beginObject()
+                            writer.name("text").value(att.formattedText)
+                            writer.endObject()
+                        }
+                        is ResolvedAttachmentPayload.HistoricalUnavailableMarker -> {
+                            writer.beginObject()
+                            writer.name("text").value(att.markerText)
+                            writer.endObject()
+                        }
+                        is ResolvedAttachmentPayload.NativeImage -> {
+                            writeGeminiInlineData(writer, att.mimeType, att.base64Data)
+                        }
+                        is ResolvedAttachmentPayload.NativePdf -> {
+                            writeGeminiInlineData(writer, "application/pdf", att.base64Data)
+                        }
+                        is ResolvedAttachmentPayload.NativeAudio -> {
+                            writeGeminiInlineData(writer, att.mimeType, att.base64Data)
+                        }
+                        is ResolvedAttachmentPayload.NativeVideo -> {
+                            writeGeminiInlineData(writer, att.mimeType, att.base64Data)
+                        }
+                        is ResolvedAttachmentPayload.KeyframeImages -> {
+                            if (att.metadataText.isNotBlank()) {
+                                writer.beginObject()
+                                writer.name("text").value(att.metadataText)
+                                writer.endObject()
+                            }
+                            for (frame in att.images) {
+                                writeGeminiInlineData(writer, frame.mimeType, frame.base64Data)
+                            }
+                        }
+                    }
+                }
                 writer.endArray()
                 writer.endObject()
             }
@@ -1261,6 +1315,20 @@ class GeminiProvider(
             writer.endObject()
         }
         return buffer.readUtf8()
+    }
+
+    private fun writeGeminiInlineData(
+        writer: JsonWriter,
+        mimeType: String,
+        base64Data: String,
+    ) {
+        writer.beginObject()
+        writer.name("inlineData")
+        writer.beginObject()
+        writer.name("mimeType").value(mimeType)
+        writer.name("data").value(base64Data)
+        writer.endObject()
+        writer.endObject()
     }
 
     private fun validateSupportedMessageParts(messages: List<ChatMessage>) {
@@ -1363,6 +1431,27 @@ class GeminiProvider(
             .followSslRedirects(false)
             .build()
 
+        internal fun capabilitiesForGeminiModel(
+            modelId: String,
+            inputTokenLimit: Int?,
+        ): ModelCapabilities {
+            val lower = modelId.trim().removePrefix("models/").lowercase()
+            val isMultimodalGemini = lower.startsWith("gemini-1.5") ||
+                lower.startsWith("gemini-2") ||
+                lower.startsWith("gemini-3") ||
+                lower.startsWith("gemini-exp")
+            return ModelCapabilities(
+                supportsStreaming = true,
+                supportsVision = isMultimodalGemini,
+                supportsToolCalling = false,
+                supportsSystemPrompt = true,
+                contextWindowTokens = inputTokenLimit,
+                supportsPdfInput = isMultimodalGemini,
+                supportsAudioInput = isMultimodalGemini,
+                supportsVideoInput = isMultimodalGemini,
+            )
+        }
+
         fun defaultModelsFor(profile: ProviderProfile): List<ModelInfo> {
             val curated = listOf(
                 ModelInfo(
@@ -1370,14 +1459,8 @@ class GeminiProvider(
                     providerProfileId = profile.id,
                     providerType = ProviderType.GEMINI,
                     displayName = "Gemini 2.5 Flash",
-                    description = "Fast, balanced native Gemini model for everyday reasoning and coding.",
-                    capabilities = ModelCapabilities(
-                        supportsStreaming = true,
-                        supportsVision = false,
-                        supportsToolCalling = false,
-                        supportsSystemPrompt = true,
-                        contextWindowTokens = 1_048_576,
-                    ),
+                    description = "Fast, balanced native Gemini model for everyday reasoning, vision, documents, and media.",
+                    capabilities = capabilitiesForGeminiModel("gemini-2.5-flash", 1_048_576),
                     isDevelopmentMock = false,
                 ),
                 ModelInfo(
@@ -1385,14 +1468,8 @@ class GeminiProvider(
                     providerProfileId = profile.id,
                     providerType = ProviderType.GEMINI,
                     displayName = "Gemini 2.5 Pro",
-                    description = "High-capability native Gemini model for complex analysis and multi-step coding.",
-                    capabilities = ModelCapabilities(
-                        supportsStreaming = true,
-                        supportsVision = false,
-                        supportsToolCalling = false,
-                        supportsSystemPrompt = true,
-                        contextWindowTokens = 1_048_576,
-                    ),
+                    description = "High-capability native Gemini model for complex analysis, multimodal reasoning, and coding.",
+                    capabilities = capabilitiesForGeminiModel("gemini-2.5-pro", 1_048_576),
                     isDevelopmentMock = false,
                 ),
                 ModelInfo(
@@ -1400,14 +1477,8 @@ class GeminiProvider(
                     providerProfileId = profile.id,
                     providerType = ProviderType.GEMINI,
                     displayName = "Gemini 2.5 Flash-Lite",
-                    description = "Low-latency, cost-efficient native Gemini model.",
-                    capabilities = ModelCapabilities(
-                        supportsStreaming = true,
-                        supportsVision = false,
-                        supportsToolCalling = false,
-                        supportsSystemPrompt = true,
-                        contextWindowTokens = 1_048_576,
-                    ),
+                    description = "Low-latency, cost-efficient native Gemini multimodal model.",
+                    capabilities = capabilitiesForGeminiModel("gemini-2.5-flash-lite", 1_048_576),
                     isDevelopmentMock = false,
                 ),
             )
@@ -1420,12 +1491,7 @@ class GeminiProvider(
                         providerType = ProviderType.GEMINI,
                         displayName = configuredId,
                         description = "Custom Gemini model configured on ${profile.displayName}.",
-                        capabilities = ModelCapabilities(
-                            supportsStreaming = true,
-                            supportsVision = false,
-                            supportsToolCalling = false,
-                            supportsSystemPrompt = true,
-                        ),
+                        capabilities = capabilitiesForGeminiModel(configuredId, null),
                         isDevelopmentMock = false,
                     ),
                 ) + curated

@@ -9,16 +9,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -33,10 +23,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconResource
+import com.example.ui.icons.TrayiIcons
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -59,8 +51,8 @@ object TrayiRoutes {
 private data class TrayiNavItem(
     val route: String,
     val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
+    val selectedIcon: TrayiIconResource,
+    val unselectedIcon: TrayiIconResource,
     val testTag: String,
 )
 
@@ -68,29 +60,29 @@ private val trayiNavItems = listOf(
     TrayiNavItem(
         route = TrayiRoutes.CHAT,
         labelRes = R.string.nav_chat,
-        selectedIcon = Icons.Filled.ChatBubble,
-        unselectedIcon = Icons.Outlined.ChatBubbleOutline,
+        selectedIcon = TrayiIcons.ChatSelected,
+        unselectedIcon = TrayiIcons.Chat,
         testTag = "nav_item_chat",
     ),
     TrayiNavItem(
         route = TrayiRoutes.CONVERSATIONS,
         labelRes = R.string.nav_conversations,
-        selectedIcon = Icons.Filled.Forum,
-        unselectedIcon = Icons.Outlined.Forum,
+        selectedIcon = TrayiIcons.ConversationsSelected,
+        unselectedIcon = TrayiIcons.Conversations,
         testTag = "nav_item_conversations",
     ),
     TrayiNavItem(
         route = TrayiRoutes.MODELS,
         labelRes = R.string.nav_models,
-        selectedIcon = Icons.Filled.Hub,
-        unselectedIcon = Icons.Outlined.Hub,
+        selectedIcon = TrayiIcons.ModelsSelected,
+        unselectedIcon = TrayiIcons.Models,
         testTag = "nav_item_models",
     ),
     TrayiNavItem(
         route = TrayiRoutes.SETTINGS,
         labelRes = R.string.nav_settings,
-        selectedIcon = Icons.Filled.Settings,
-        unselectedIcon = Icons.Outlined.Settings,
+        selectedIcon = TrayiIcons.SettingsSelected,
+        unselectedIcon = TrayiIcons.Settings,
         testTag = "nav_item_settings",
     ),
 )
@@ -141,8 +133,8 @@ fun TrayiApp(
                                 selected = selected,
                                 onClick = { navigateTo(item.route) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    TrayiIcon(
+                                        icon = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = label,
                                     )
                                 },
@@ -175,8 +167,8 @@ fun TrayiApp(
                                 selected = selected,
                                 onClick = { navigateTo(item.route) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    TrayiIcon(
+                                        icon = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = label,
                                     )
                                 },
@@ -203,7 +195,12 @@ fun TrayiApp(
                             onNewChat = viewModel::startNewConversation,
                             onRenameConversation = viewModel::renameConversation,
                             onSelectModel = viewModel::selectModel,
+                            onRefreshModels = viewModel::refreshProviderModels,
                             onNotifyCopied = { viewModel.showMessage("Copied to clipboard") },
+                            onStageAttachments = viewModel::stageAttachmentSources,
+                            onRemoveStagedAttachment = viewModel::removeStagedAttachment,
+                            onRetryStagedAttachment = viewModel::retryStagedAttachment,
+                            onDismissAttachmentNotice = viewModel::dismissAttachmentNotice,
                         )
                     }
                     composable(TrayiRoutes.CONVERSATIONS) {
@@ -225,6 +222,11 @@ fun TrayiApp(
                     composable(TrayiRoutes.MODELS) {
                         ModelsProvidersScreen(
                             uiState = uiState,
+                            onSelectProvider = { profileId ->
+                                viewModel.selectProvider(profileId)
+                                val name = uiState.providerProfiles.firstOrNull { it.id == profileId }?.displayName ?: "provider"
+                                viewModel.showMessage("Switched active provider to $name")
+                            },
                             onSelectModel = { profileId, modelId ->
                                 viewModel.selectModel(profileId, modelId)
                                 viewModel.showMessage("Switched model to $modelId")

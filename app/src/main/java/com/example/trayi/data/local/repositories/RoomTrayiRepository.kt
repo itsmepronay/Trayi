@@ -8,6 +8,7 @@ import com.example.trayi.ai.contracts.MessageStatus
 import com.example.trayi.ai.contracts.ModelInfo
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
+import com.example.trayi.attachments.AttachmentStorageManager
 import com.example.trayi.data.local.database.AppSettings
 import com.example.trayi.data.local.database.TrayiDatabase
 import com.example.trayi.data.local.database.TrayiEntityMappers
@@ -27,14 +28,15 @@ import java.util.UUID
  *
  * - Executes all database mutations off the main thread on `ioDispatcher`.
  * - Uses explicit Room transactions for multi-step writes so conversations,
- *   messages, profiles, and catalog entries remain consistent on crashes.
+ *   messages, attachments, profiles, and catalog entries remain consistent on crashes.
  * - Recovers abandoned STREAMING messages on startup into FAILED (INCOMPLETE),
  *   never silently relabeling interrupted output as COMPLETED.
- * - Never stores plaintext API keys, tokens, or secret-bearing headers in SQLite.
+ * - Never stores plaintext API keys, tokens, secret-bearing headers, or raw binary blobs in SQLite.
  */
 class RoomTrayiRepository(
     private val database: TrayiDatabase,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val attachmentStorageManager: AttachmentStorageManager? = null,
 ) : TrayiRepository {
 
     private val conversationDao = database.conversationDao()
@@ -63,6 +65,11 @@ class RoomTrayiRepository(
     override val appSettings: Flow<AppSettings> =
         appSettingsDao.observeSettings().map { entity ->
             TrayiEntityMappers.toDomain(entity)
+        }
+
+    override fun observeModelsForProfile(profileId: String): Flow<List<ModelInfo>> =
+        modelCatalogDao.observeModelsForProfile(profileId).map { list ->
+            list.map { TrayiEntityMappers.toDomain(it) }
         }
 
     override suspend fun initialize() = withContext(ioDispatcher) {
@@ -153,6 +160,10 @@ class RoomTrayiRepository(
             if (entities.isNotEmpty()) {
                 conversationDao.upsertMessages(entities)
             }
+            val attachmentEntities = conversation.messages.flatMap { TrayiEntityMappers.toAttachmentEntities(it) }
+            if (attachmentEntities.isNotEmpty()) {
+                conversationDao.upsertAttachments(attachmentEntities)
+            }
         }
     }
 
@@ -184,6 +195,10 @@ class RoomTrayiRepository(
                 conversationDao.upsertMessage(
                     TrayiEntityMappers.toEntity(userMessage, sequenceNumber = nextSeq),
                 )
+                val userAttachments = TrayiEntityMappers.toAttachmentEntities(userMessage)
+                if (userAttachments.isNotEmpty()) {
+                    conversationDao.upsertAttachments(userAttachments)
+                }
             }
 
             nextSeq += 1L
@@ -231,7 +246,15 @@ class RoomTrayiRepository(
 
     override suspend fun removeMessage(conversationId: String, messageId: String) =
         withContext(ioDispatcher) {
+            val attachments = conversationDao.getAttachmentsForMessageOnce(messageId)
             conversationDao.deleteMessageById(conversationId, messageId)
+            if (attachments.isNotEmpty()) {
+                val paths = attachments.flatMap { att ->
+                    val domain = TrayiEntityMappers.toDomain(att)
+                    listOfNotNull(att.managedFilePath, att.previewFilePath) + domain.derivedImagePaths
+                }
+                attachmentStorageManager?.deleteManagedPaths(paths)
+            }
         }
 
     override suspend fun updateConversationActiveModel(
@@ -249,13 +272,19 @@ class RoomTrayiRepository(
             conversationDao.renameConversation(conversationId, trimmed, System.currentTimeMillis())
         }
 
-    override suspend fun deleteConversation(conversationId: String) = withContext(ioDispatcher) {
-        // Foreign key ON DELETE CASCADE automatically removes all child messages
-        conversationDao.deleteConversationById(conversationId)
+    override suspend fun deleteConversation(conversationId: String) {
+        withContext(ioDispatcher) {
+            // Foreign key ON DELETE CASCADE automatically removes all child messages & attachments
+            conversationDao.deleteConversationById(conversationId)
+            attachmentStorageManager?.deleteConversationFiles(conversationId)
+        }
     }
 
-    override suspend fun deleteAllConversations() = withContext(ioDispatcher) {
-        conversationDao.deleteAllConversations()
+    override suspend fun deleteAllConversations() {
+        withContext(ioDispatcher) {
+            conversationDao.deleteAllConversations()
+            attachmentStorageManager?.deleteAllConversationFiles()
+        }
     }
 
     override suspend fun upsertProviderProfile(profile: ProviderProfile) = withContext(ioDispatcher) {
@@ -278,14 +307,23 @@ class RoomTrayiRepository(
     override suspend fun replaceModelsForProfile(profileId: String, models: List<ModelInfo>) =
         withContext(ioDispatcher) {
             database.withTransaction {
-                if (providerProfileDao.getProfileByIdOnce(profileId) == null) {
-                    return@withTransaction
-                }
+                val profileEntity = providerProfileDao.getProfileByIdOnce(profileId)
+                    ?: return@withTransaction
+                val profileDomain = TrayiEntityMappers.toDomain(profileEntity)
+                val scopedModels = models
+                    .filter { it.providerProfileId == profileId && it.id.isNotBlank() }
+                    .distinctBy { it.id }
+                    .map {
+                        it.copy(
+                            providerProfileId = profileId,
+                            providerType = profileDomain.providerType,
+                        )
+                    }
                 modelCatalogDao.deleteModelsForProfile(profileId)
-                if (models.isNotEmpty()) {
+                if (scopedModels.isNotEmpty()) {
                     val now = System.currentTimeMillis()
                     modelCatalogDao.upsertModels(
-                        models.map { TrayiEntityMappers.toEntity(it, updatedAtEpochMs = now) },
+                        scopedModels.map { TrayiEntityMappers.toEntity(it, updatedAtEpochMs = now) },
                     )
                 }
             }

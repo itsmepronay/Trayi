@@ -5,12 +5,14 @@ import com.example.trayi.ai.contracts.ChatMessage
 import com.example.trayi.ai.contracts.ChatProvider
 import com.example.trayi.ai.contracts.ConnectionTestResult
 import com.example.trayi.ai.contracts.GenerationConfig
+import com.example.trayi.ai.contracts.MessagePart
 import com.example.trayi.ai.contracts.ModelCapabilities
 import com.example.trayi.ai.contracts.ModelInfo
 import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.contracts.TokenUsage
+import com.example.trayi.attachments.formatByteSize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -39,7 +41,9 @@ class DevelopmentMockProvider(
         messages: List<ChatMessage>,
         config: GenerationConfig,
     ): Flow<ChatChunk> = flow {
-        val lastUserText = messages.lastOrNull()?.content?.trim().orEmpty()
+        val lastMessage = messages.lastOrNull()
+        val lastUserText = lastMessage?.content?.trim().orEmpty()
+        val lastAttachments = lastMessage?.parts?.filterIsInstance<MessagePart.AttachmentRef>().orEmpty()
 
         // Explicit test triggers so developers/reviewers can verify every recoverable error UI state.
         when (lastUserText.lowercase()) {
@@ -52,11 +56,19 @@ class DevelopmentMockProvider(
             "/error malformed" -> throw ProviderError.MalformedResponse()
         }
 
-        val responseMarkdown = buildSimulatedMarkdownResponse(
-            prompt = lastUserText,
-            model = model,
-            historyCount = messages.size,
-        )
+        val responseMarkdown = if (lastAttachments.isNotEmpty()) {
+            buildSimulatedAttachmentResponse(
+                prompt = lastUserText,
+                attachments = lastAttachments,
+                model = model,
+            )
+        } else {
+            buildSimulatedMarkdownResponse(
+                prompt = lastUserText,
+                model = model,
+                historyCount = messages.size,
+            )
+        }
 
         val tokens = responseMarkdown.split(Regex("(?<=\\s)"))
         for (token in tokens) {
@@ -64,7 +76,8 @@ class DevelopmentMockProvider(
             emit(ChatChunk(deltaText = token, isFinal = false))
         }
 
-        val estimatedPromptTokens = (lastUserText.length / 4).coerceAtLeast(8)
+        val estimatedPromptTokens = ((lastUserText.length + lastAttachments.sumOf { it.extractedText?.length ?: 200 }) / 4)
+            .coerceAtLeast(8)
         val estimatedCompletionTokens = (responseMarkdown.length / 4).coerceAtLeast(24)
 
         emit(
@@ -91,6 +104,38 @@ class DevelopmentMockProvider(
             latencyMs = 12L,
             isSimulated = true,
         )
+    }
+
+    private fun buildSimulatedAttachmentResponse(
+        prompt: String,
+        attachments: List<MessagePart.AttachmentRef>,
+        model: ModelInfo,
+    ): String = buildString {
+        appendLine("### Simulated Attachment Inspection — ${model.displayName}")
+        appendLine()
+        appendLine("> **Development Mock:** Local simulated inspection only—no live LLM analyzed these files and zero bytes were sent over the network.")
+        appendLine()
+        if (prompt.isNotBlank()) {
+            appendLine("**Prompt:** _\"${prompt.take(160)}\"_")
+            appendLine()
+        }
+        appendLine("**Attached files received (${attachments.size}):**")
+        attachments.forEachIndexed { idx, att ->
+            appendLine("${idx + 1}. **${att.fileName}** (`${att.mimeType}`, ${formatByteSize(att.sizeBytes)})")
+            att.pageCount?.let { appendLine("   - Pages: $it") }
+            att.durationMs?.let { appendLine("   - Duration: ${it / 1000}s") }
+            if (att.isTruncated && !att.truncationNote.isNullOrBlank()) {
+                appendLine("   - Truncation: ${att.truncationNote}")
+            }
+            val snippet = att.extractedText?.trim()?.take(220)
+            if (!snippet.isNullOrBlank()) {
+                appendLine("   - Extracted text preview: `${snippet.replace("\n", " ")}`")
+            } else {
+                appendLine("   - Binary payload staged locally for native multimodal providers.")
+            }
+        }
+        appendLine()
+        append("Switch to a configured live provider (OpenAI, Anthropic Claude, Google Gemini, OpenRouter, or Ollama) to run real AI analysis on these attachments.")
     }
 
     private fun buildSimulatedMarkdownResponse(

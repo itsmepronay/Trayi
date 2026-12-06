@@ -228,6 +228,73 @@ class TrayiDatabaseMigrationTest {
         )
     }
 
+    private fun loadExportedSchema(version: Int): JSONObject {
+        val assetPath = "com.example.trayi.data.local.database.TrayiDatabase/$version.json"
+        val jsonText = runCatching {
+            context.assets.open(assetPath).bufferedReader().use { it.readText() }
+        }.getOrElse {
+            val candidates = listOf(
+                File("schemas/$assetPath"),
+                File("app/schemas/$assetPath"),
+            )
+            val file = candidates.firstOrNull { it.exists() }
+                ?: error("Exported Room schema $version.json not found in test assets or schemas directory")
+            file.readText()
+        }
+        return JSONObject(jsonText)
+    }
+
+    @Test
+    fun exportedSchemaV2Json_existsAndEnforcesAttachmentCascadeAndZeroSecretConstraints() {
+        val root = loadExportedSchema(2)
+        val db = root.getJSONObject("database")
+        assertEquals(2, db.getInt("version"))
+        assertTrue(db.getString("identityHash").isNotBlank())
+
+        val entities = db.getJSONArray("entities")
+        val tableNames = mutableSetOf<String>()
+        val forbiddenColumnTokens = listOf("secret", "password", "bearer", "private_key", "masked_preview")
+
+        for (i in 0 until entities.length()) {
+            val entity = entities.getJSONObject(i)
+            val tableName = entity.getString("tableName")
+            tableNames.add(tableName)
+
+            val fields = entity.getJSONArray("fields")
+            for (j in 0 until fields.length()) {
+                val field = fields.getJSONObject(j)
+                val colName = field.getString("columnName").lowercase()
+                val affinity = field.getString("affinity").uppercase()
+                assertFalse("Raw BLOB columns must not be stored in SQLite ($tableName.$colName)", affinity == "BLOB")
+                for (forbidden in forbiddenColumnTokens) {
+                    assertFalse("Forbidden secret column '$colName' found in $tableName", colName.contains(forbidden))
+                }
+                if (colName.contains("api_key")) {
+                    assertEquals("Only boolean requires_api_key flag is permitted", "requires_api_key", colName)
+                }
+            }
+
+            if (tableName == "message_attachments") {
+                val fks = entity.getJSONArray("foreignKeys")
+                assertEquals(1, fks.length())
+                assertEquals("messages", fks.getJSONObject(0).getString("table"))
+                assertEquals("CASCADE", fks.getJSONObject(0).getString("onDelete"))
+            }
+        }
+
+        assertEquals(
+            setOf(
+                "conversations",
+                "messages",
+                "message_attachments",
+                "provider_profiles",
+                "model_catalog",
+                "app_settings",
+            ),
+            tableNames,
+        )
+    }
+
     @Test
     fun v1DatabaseCreatedFromExportedSchema_opensCleanlyInRoomWithDataIntact() = runBlocking {
         val dbName = "trayi_v1_open_${UUID.randomUUID()}.db"
@@ -256,6 +323,35 @@ class TrayiDatabaseMigrationTest {
             val settings = repo.appSettings.first()
             assertEquals("DARK", settings.themePreference.name)
             assertEquals("profile_v1_gw", settings.selectedProviderProfileId)
+
+            // Verify post-migration v2 database accepts new messages with attachments and preserves them
+            val attachmentMessage = com.example.trayi.ai.contracts.ChatMessage(
+                id = "msg_v2_att",
+                conversationId = "conv_v1_1",
+                role = com.example.trayi.ai.contracts.MessageRole.USER,
+                content = "Analyze migrated report",
+                parts = listOf(
+                    com.example.trayi.ai.contracts.MessagePart.Text("Analyze migrated report"),
+                    com.example.trayi.ai.contracts.MessagePart.AttachmentRef(
+                        id = "att_v2_1",
+                        fileName = "report.pdf",
+                        mimeType = "application/pdf",
+                        sizeBytes = 2048L,
+                        category = "PDF",
+                        extractedText = "Page 1 revenue summary",
+                        pageCount = 1,
+                        deliverySummary = "Extracted PDF text",
+                    ),
+                ),
+            )
+            repo.upsertConversation(conv.copy(messages = conv.messages + attachmentMessage))
+            val reloaded = repo.getConversationOnce("conv_v1_1")!!
+            assertEquals(3, reloaded.messages.size)
+            val savedAttachments = reloaded.messages.last().parts
+                .filterIsInstance<com.example.trayi.ai.contracts.MessagePart.AttachmentRef>()
+            assertEquals(1, savedAttachments.size)
+            assertEquals("report.pdf", savedAttachments.first().fileName)
+            assertEquals("Page 1 revenue summary", savedAttachments.first().extractedText)
         } finally {
             roomDb.close()
         }

@@ -21,6 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         ConversationEntity::class,
         MessageEntity::class,
+        MessageAttachmentEntity::class,
         ProviderProfileEntity::class,
         ModelCatalogEntity::class,
         AppSettingsEntity::class,
@@ -37,7 +38,7 @@ abstract class TrayiDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "trayi_local.db"
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
 
         /**
          * Creates the production file-backed Room database with explicit foreign-key enforcement
@@ -79,9 +80,57 @@ abstract class TrayiDatabase : RoomDatabase() {
 
 /**
  * Central registry for explicit Room schema migrations.
- * Future schema changes (e.g., MIGRATION_1_2) MUST be appended here and verified with
- * schema-based migration tests—never bypassed with destructive fallbacks.
+ * Every schema change MUST be appended here and verified with schema-based migration tests—never
+ * bypassed with destructive fallbacks.
  */
 object TrayiDatabaseMigrations {
-    val ALL_MIGRATIONS: Array<Migration> = emptyArray()
+
+    val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE `model_catalog` ADD COLUMN `supports_pdf_input` INTEGER NOT NULL DEFAULT 0",
+            )
+            db.execSQL(
+                "ALTER TABLE `model_catalog` ADD COLUMN `supports_audio_input` INTEGER NOT NULL DEFAULT 0",
+            )
+            db.execSQL(
+                "ALTER TABLE `model_catalog` ADD COLUMN `supports_video_input` INTEGER NOT NULL DEFAULT 0",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `message_attachments` (
+                    `id` TEXT NOT NULL,
+                    `message_id` TEXT NOT NULL,
+                    `conversation_id` TEXT NOT NULL,
+                    `file_name` TEXT NOT NULL,
+                    `mime_type` TEXT NOT NULL,
+                    `category` TEXT NOT NULL,
+                    `size_bytes` INTEGER NOT NULL,
+                    `managed_file_path` TEXT,
+                    `preview_file_path` TEXT,
+                    `extracted_text` TEXT,
+                    `derived_image_paths_json` TEXT NOT NULL,
+                    `is_truncated` INTEGER NOT NULL,
+                    `truncation_note` TEXT,
+                    `page_count` INTEGER,
+                    `duration_ms` INTEGER,
+                    `delivery_summary` TEXT,
+                    `created_at_epoch_ms` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`message_id`) REFERENCES `messages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_message_attachments_message_id` ON `message_attachments` (`message_id`)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_message_attachments_conversation_id` ON `message_attachments` (`conversation_id`)",
+            )
+        }
+    }
+
+    val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+        MIGRATION_1_2,
+    )
 }

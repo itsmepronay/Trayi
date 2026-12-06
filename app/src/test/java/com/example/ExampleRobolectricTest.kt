@@ -307,4 +307,64 @@ class ExampleRobolectricTest {
             database.close()
         }
     }
+
+    @Test
+    fun modelsScreen_displaysOpenAiLiveReadyCardRefreshButtonAndSetupGuidance() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Navigate to Models & Providers
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+
+            // Wait for Room seeding to emit the built-in OpenAI profile
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.providerProfiles.any { it.id == "profile_openai_blueprint" }
+            }
+            composeTestRule.waitForIdle()
+
+            // Trigger OpenAI connection test with no API key stored (must be real non-simulated missing-key failure)
+            viewModel.testProviderConnection("profile_openai_blueprint")
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.connectionTestResults["profile_openai_blueprint"] != null
+            }
+            composeTestRule.waitForIdle()
+
+            val result = viewModel.uiState.value.connectionTestResults["profile_openai_blueprint"]!!
+            assertFalse(result.success)
+            assertFalse(result.isSimulated)
+            assertTrue(result.headline.contains("API key", ignoreCase = true))
+
+            // Scroll Models list to the OpenAI card and verify LIVE READY controls & failure banner render
+            composeTestRule.onNodeWithTag("models_providers_list")
+                .performScrollToNode(hasTestTag("provider_card_profile_openai_blueprint"))
+            composeTestRule.onNodeWithTag("provider_card_profile_openai_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("credential_status_profile_openai_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("refresh_models_profile_openai_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("use_provider_profile_openai_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("connection_result_profile_openai_blueprint").assertIsDisplayed()
+
+            // Open Configure sheet for OpenAI and verify setup guidance, API keys link, and custom headers field
+            composeTestRule.onNodeWithTag("configure_provider_profile_openai_blueprint").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("openai_setup_guidance").assertExists()
+            composeTestRule.onNodeWithTag("openai_keys_link_button").assertExists()
+            composeTestRule.onNodeWithTag("provider_headers_input").assertExists()
+        } finally {
+            database.close()
+        }
+    }
 }

@@ -18,21 +18,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -56,6 +47,9 @@ import com.example.R
 import com.example.trayi.ai.contracts.Conversation
 import com.example.trayi.app.TrayiUiState
 import com.example.trayi.features.chat.RenameConversationDialog
+import com.example.ui.icons.TrayiIcon
+import com.example.ui.icons.TrayiIconSize
+import com.example.ui.icons.TrayiIcons
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,9 +96,10 @@ fun ConversationsScreen(
                 onValueChange = onSearchQueryChange,
                 placeholder = { Text(stringResource(R.string.conversations_search_placeholder)) },
                 leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
+                    TrayiIcon(
+                        icon = TrayiIcons.Search,
                         contentDescription = null,
+                        size = TrayiIconSize.Medium,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
@@ -114,9 +109,10 @@ fun ConversationsScreen(
                             onClick = { onSearchQueryChange("") },
                             modifier = Modifier.testTag("clear_search_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
+                            TrayiIcon(
+                                icon = TrayiIcons.Close,
                                 contentDescription = stringResource(R.string.conversations_clear_search),
+                                size = TrayiIconSize.Medium,
                             )
                         }
                     }
@@ -147,11 +143,11 @@ fun ConversationsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(24.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                        TrayiIcon(
+                            icon = TrayiIcons.Chat,
                             contentDescription = null,
+                            size = TrayiIconSize.EmptyState,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(40.dp),
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -194,7 +190,7 @@ fun ConversationsScreen(
 
         ExtendedFloatingActionButton(
             onClick = onNewConversation,
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            icon = { TrayiIcon(icon = TrayiIcons.Add, contentDescription = null, size = TrayiIconSize.Medium) },
             text = { Text(stringResource(R.string.chat_new_conversation)) },
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -330,8 +326,8 @@ private fun ConversationListCard(
                     onClick = { menuExpanded = true },
                     modifier = Modifier.testTag("conversation_menu_${conversation.id}"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
+                    TrayiIcon(
+                        icon = TrayiIcons.MoreVert,
                         contentDescription = stringResource(R.string.conversations_more_actions),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -342,7 +338,13 @@ private fun ConversationListCard(
                 ) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.conversations_rename_action)) },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        leadingIcon = {
+                            TrayiIcon(
+                                icon = TrayiIcons.Edit,
+                                contentDescription = null,
+                                size = TrayiIconSize.Medium,
+                            )
+                        },
                         onClick = {
                             menuExpanded = false
                             onRename()
@@ -351,9 +353,10 @@ private fun ConversationListCard(
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.conversations_delete_action)) },
                         leadingIcon = {
-                            Icon(
-                                Icons.Outlined.Delete,
+                            TrayiIcon(
+                                icon = TrayiIcons.Delete,
                                 contentDescription = null,
+                                size = TrayiIconSize.Medium,
                                 tint = MaterialTheme.colorScheme.error,
                             )
                         },

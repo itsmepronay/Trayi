@@ -31,7 +31,8 @@ object EndpointValidator {
     const val MAX_CUSTOM_HEADERS = 10
     const val MAX_HEADER_NAME_LENGTH = 128
     const val MAX_HEADER_VALUE_LENGTH = 1024
-    const val MAX_REQUEST_BODY_BYTES = 512 * 1024 // 512 KB
+    const val MAX_REQUEST_BODY_BYTES = 512 * 1024 // 512 KB (text-only requests)
+    const val MAX_MULTIMODAL_REQUEST_BODY_BYTES = 18 * 1024 * 1024 // 18 MB (multimodal binary/base64 requests)
     const val MAX_RESPONSE_BODY_BYTES = 2 * 1024 * 1024 // 2 MB
     const val MAX_SSE_LINE_CHARS = 128 * 1024 // 128 KB
 
