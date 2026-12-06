@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Isolated development-only mock provider for Milestone 1 UI, streaming,
+ * Isolated development-only mock provider for Developer Mode UI, streaming,
  * cancellation, markdown/code rendering, and recoverable error verification.
  *
  * Clearly labeled in every response and metadata flag as simulated local output.
@@ -151,7 +151,7 @@ class DevelopmentMockProvider(
             lower.contains("code") || lower.contains("kotlin") || lower.contains("example") -> """
 ### Simulated Response (${model.displayName})
 
-> **Development Mock:** This response is generated locally by Trayi's isolated Milestone 1 mock provider—not by a live external LLM.
+> **Development Mock:** This response is generated locally by Trayi's isolated Developer Mode mock provider—not by a live external LLM.
 
 Here is a sample Kotlin snippet showing how Trayi isolates UI from provider HTTP adapters:
 
@@ -172,23 +172,23 @@ You can tap **Copy code** on the block above, switch models from the header chip
             lower.contains("privacy") || lower.contains("security") || lower.contains("key") -> """
 ### Trayi Privacy & BYOK Boundary
 
-> **Development Mock:** Local simulated output (Milestone 1).
+> **Development Mock:** Local simulated output (Developer Mode).
 
 1. **Local-first history:** Conversations remain on your Android device by default with cloud Auto-Backup disabled.
-2. **Direct provider calls:** When live adapters launch in Milestones 2–5, requests go directly from your device to the provider you select—never via a mandatory Trayi proxy.
+2. **Direct provider calls:** Live adapters connect directly from your device to the provider you select—never via a mandatory Trayi proxy.
 3. **Clear billing boundary:** Consumer subscriptions (ChatGPT, Claude, Google AI) do **not** automatically grant API billing access.
 
-| Layer | Milestone 1 | Planned Target |
+| Layer | Local Storage / Boundary | Provider Scope |
 | --- | --- | --- |
-| Credentials | In-memory dev stub | Android Keystore vault (M2) |
-| Storage | In-memory repository | Local SQLite via Room (M3) |
-| Providers | Isolated Dev Mock | OpenAI, Claude, Gemini, OpenRouter, Ollama (M2–M5) |
+| Credentials | Android Keystore AES-256-GCM vault | Device only |
+| Storage | Local SQLite via Room | Device only |
+| Providers | OpenAI, Claude, Gemini, OpenRouter, Ollama | Direct HTTPS / Local |
             """.trimIndent()
 
             else -> """
 ### Simulated Preview — ${model.displayName}
 
-> **Development Mock:** Local simulated reply for Milestone 1 UI validation (message #$historyCount in this thread).
+> **Development Mock:** Local simulated reply for Developer Mode UI validation (message #$historyCount in this thread).
 
 You asked: _"${prompt.take(120)}"_
 
@@ -227,7 +227,7 @@ You asked: _"${prompt.take(120)}"_
                 providerProfileId = profileId,
                 providerType = ProviderType.DEVELOPMENT_MOCK,
                 displayName = "Trayi Mock Fast",
-                description = "Simulated low-latency streaming model for Milestone 1 UI & UX testing.",
+                description = "Simulated low-latency streaming model for Developer Mode UI & UX testing.",
                 capabilities = ModelCapabilities(
                     supportsStreaming = true,
                     supportsVision = false,

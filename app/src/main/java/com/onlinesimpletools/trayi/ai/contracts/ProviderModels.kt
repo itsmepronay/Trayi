@@ -14,7 +14,7 @@ enum class ProviderType(
         requiresApiKey = false,
         supportsLocalHttp = false,
         isLiveAdapterReady = true,
-        billingNote = "Simulated local responses for Milestone 1 UI and streaming verification. No network requests are sent.",
+        billingNote = "Simulated local responses for Developer Mode UI and streaming verification. No network requests are sent.",
     ),
     OPENAI(
         displayName = "OpenAI",

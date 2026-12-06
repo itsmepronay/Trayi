@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +57,7 @@ import com.onlinesimpletools.trayi.ai.contracts.ProviderType
 import com.onlinesimpletools.ui.icons.TrayiIcon
 import com.onlinesimpletools.ui.icons.TrayiIconSize
 import com.onlinesimpletools.ui.icons.TrayiIcons
+import androidx.compose.material3.OutlinedTextFieldDefaults
 
 /**
  * Reusable provider-scoped model selection browser.
@@ -65,7 +67,6 @@ import com.onlinesimpletools.ui.icons.TrayiIcons
  * metadata-driven OpenRouter filters without making network calls on recomposition, and
  * surfaces clear loading, empty, error, and retry states while preserving cached models.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProviderScopedModelBrowser(
     profiles: List<ProviderProfile>,
@@ -142,7 +143,7 @@ fun ProviderScopedModelBrowser(
 
     Column(
         modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (!headerTitle.isNullOrBlank()) {
             Column(
@@ -207,11 +208,11 @@ fun ProviderScopedModelBrowser(
         }
 
         if (browsedProfile != null) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -220,9 +221,8 @@ fun ProviderScopedModelBrowser(
                 // Selected Provider Context Bar + Explicit Refresh Action
                 item(key = "selected_provider_header") {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("picker_selected_provider_header"),
@@ -230,7 +230,7 @@ fun ProviderScopedModelBrowser(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -243,13 +243,13 @@ fun ProviderScopedModelBrowser(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val countLabel = if (filterState.hasActiveFilters) {
-                                    "Showing ${filteredModels.size} of ${providerModels.size} model(s) · Isolated to this provider"
+                                    "Showing ${filteredModels.size} of ${providerModels.size} model(s)"
                                 } else {
-                                    "${providerModels.size} model(s) · Isolated to ${browsedProfile.providerType.displayName}"
+                                    "${providerModels.size} model(s) · ${browsedProfile.providerType.displayName}"
                                 }
                                 Text(
                                     text = countLabel,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -330,7 +330,13 @@ fun ProviderScopedModelBrowser(
                                 }
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                unfocusedBorderColor = Color.Transparent,
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("model_picker_search_input"),
@@ -728,10 +734,11 @@ private fun ScopedModelItemCard(
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        border = if (isSelected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))

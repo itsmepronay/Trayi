@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -29,10 +32,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.onlinesimpletools.R
@@ -50,6 +57,7 @@ private sealed interface MarkdownBlock {
     data class BulletItem(val bullet: String, val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data object HorizontalRule : MarkdownBlock
 }
 
 @Composable
@@ -59,10 +67,12 @@ fun MarkdownMessageContent(
     modifier: Modifier = Modifier,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    val trayiColors = LocalTrayiColors.current
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val codeFg = MaterialTheme.colorScheme.primary
+    val linkColor = MaterialTheme.colorScheme.primary
 
     SelectionContainer(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             blocks.forEachIndexed { index, block ->
                 when (block) {
                     is MarkdownBlock.Heading -> {
@@ -74,11 +84,13 @@ fun MarkdownMessageContent(
                         Text(
                             text = formatInlineMarkdown(
                                 text = block.text,
-                                codeBg = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                codeFg = MaterialTheme.colorScheme.primary,
+                                codeBg = codeBg,
+                                codeFg = codeFg,
+                                linkColor = linkColor,
                             ),
                             style = style,
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(top = if (index > 0) 4.dp else 0.dp),
                         )
                     }
 
@@ -86,8 +98,9 @@ fun MarkdownMessageContent(
                         Text(
                             text = formatInlineMarkdown(
                                 text = block.text,
-                                codeBg = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                codeFg = MaterialTheme.colorScheme.primary,
+                                codeBg = codeBg,
+                                codeFg = codeFg,
+                                linkColor = linkColor,
                             ),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -96,12 +109,8 @@ fun MarkdownMessageContent(
 
                     is MarkdownBlock.BlockQuote -> {
                         Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f),
-                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -111,18 +120,19 @@ fun MarkdownMessageContent(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width(4.dp)
-                                        .background(MaterialTheme.colorScheme.tertiary)
-                                        .padding(vertical = 8.dp),
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)),
                                 )
                                 Text(
                                     text = formatInlineMarkdown(
                                         text = block.text,
-                                        codeBg = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        codeFg = MaterialTheme.colorScheme.primary,
+                                        codeBg = codeBg,
+                                        codeFg = codeFg,
+                                        linkColor = linkColor,
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 )
                             }
@@ -143,8 +153,9 @@ fun MarkdownMessageContent(
                             Text(
                                 text = formatInlineMarkdown(
                                     text = block.text,
-                                    codeBg = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    codeFg = MaterialTheme.colorScheme.primary,
+                                    codeBg = codeBg,
+                                    codeFg = codeFg,
+                                    linkColor = linkColor,
                                 ),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -166,6 +177,16 @@ fun MarkdownMessageContent(
                         MarkdownTable(
                             headers = block.headers,
                             rows = block.rows,
+                            codeBg = codeBg,
+                            codeFg = codeFg,
+                            linkColor = linkColor,
+                        )
+                    }
+
+                    MarkdownBlock.HorizontalRule -> {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 2.dp),
                         )
                     }
                 }
@@ -203,30 +224,31 @@ private fun CodeBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(trayiColors.codeHeader)
-                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = language.ifBlank { "code" }.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
+                    text = language.ifBlank { "code" }.lowercase(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                     color = trayiColors.syntaxKeyword,
                 )
                 TextButton(
                     onClick = { onCopyCode(code) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.testTag("copy_code_button_$index"),
                 ) {
                     TrayiIcon(
                         icon = TrayiIcons.Copy,
                         contentDescription = stringResource(R.string.chat_copy_code),
                         size = TrayiIconSize.Compact,
-                        tint = trayiColors.codeText,
+                        tint = trayiColors.codeText.copy(alpha = 0.85f),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.chat_copy_code),
                         style = MaterialTheme.typography.labelMedium,
-                        color = trayiColors.codeText,
+                        color = trayiColors.codeText.copy(alpha = 0.9f),
                     )
                 }
             }
@@ -240,6 +262,7 @@ private fun CodeBlockCard(
                     text = highlighted,
                     style = TrayiCodeTextStyle,
                     color = trayiColors.codeText,
+                    softWrap = false,
                 )
             }
         }
@@ -250,41 +273,44 @@ private fun CodeBlockCard(
 private fun MarkdownTable(
     headers: List<String>,
     rows: List<List<String>>,
+    codeBg: Color,
+    codeFg: Color,
+    linkColor: Color,
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Row(
                 modifier = Modifier
                     .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
                 headers.forEach { header ->
                     Text(
-                        text = header,
+                        text = formatInlineMarkdown(header, codeBg, codeFg, linkColor),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
-                            .width(120.dp)
-                            .padding(end = 8.dp),
+                            .widthIn(min = 104.dp, max = 220.dp)
+                            .padding(end = 12.dp),
                     )
                 }
             }
             rows.forEach { row ->
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                     headers.indices.forEach { colIdx ->
                         Text(
-                            text = row.getOrElse(colIdx) { "" },
+                            text = formatInlineMarkdown(row.getOrElse(colIdx) { "" }, codeBg, codeFg, linkColor),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
-                                .width(120.dp)
-                                .padding(end = 8.dp),
+                                .widthIn(min = 104.dp, max = 220.dp)
+                                .padding(end = 12.dp),
                         )
                     }
                 }
@@ -315,8 +341,15 @@ private fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                 codeLines.add(lines[i])
                 i++
             }
-            if (i < lines.size) i++ // consume closing fence
+            if (i < lines.size) i++
             blocks.add(MarkdownBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+            continue
+        }
+
+        // Horizontal rule
+        if (trimmed.matches(Regex("^(-{3,}|\\*{3,}|_{3,})$"))) {
+            blocks.add(MarkdownBlock.HorizontalRule)
+            i++
             continue
         }
 
@@ -383,7 +416,8 @@ private fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
             val next = lines[i].trim()
             if (next.isEmpty() || next.startsWith("```") || next.startsWith("#") ||
                 next.startsWith(">") || next.startsWith("- ") || next.startsWith("* ") ||
-                next.startsWith("|") || next.matches(Regex("^\\d+\\.\\s+.*"))
+                next.startsWith("|") || next.matches(Regex("^\\d+\\.\\s+.*")) ||
+                next.matches(Regex("^(-{3,}|\\*{3,}|_{3,})$"))
             ) {
                 break
             }
@@ -403,8 +437,18 @@ private fun formatInlineMarkdown(
     text: String,
     codeBg: Color,
     codeFg: Color,
+    linkColor: Color,
 ): AnnotatedString = buildAnnotatedString {
-    val tokenRegex = Regex("""(\*\*[^*]+\*\*|`[^`]+`|_[^_]+_)""")
+    val tokenRegex = Regex(
+        """(\[[^\]\n]+\]\(https?://[^\s)\n]+\)|https?://[^\s<>()\[\]]+|\*\*[^*\n]+\*\*|`[^`\n]+`|~~[^~\n]+~~|_[^_\n]+_|\*[^*\n]+\*)""",
+    )
+    val linkStyles = TextLinkStyles(
+        style = SpanStyle(
+            color = linkColor,
+            textDecoration = TextDecoration.Underline,
+            fontWeight = FontWeight.Medium,
+        ),
+    )
     var cursor = 0
     for (match in tokenRegex.findAll(text)) {
         if (match.range.first > cursor) {
@@ -412,6 +456,24 @@ private fun formatInlineMarkdown(
         }
         val token = match.value
         when {
+            token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
+                val splitIdx = token.indexOf("](")
+                val label = token.substring(1, splitIdx)
+                val url = token.substring(splitIdx + 2, token.length - 1)
+                withLink(LinkAnnotation.Url(url = url, styles = linkStyles)) {
+                    append(label)
+                }
+            }
+            token.startsWith("http://") || token.startsWith("https://") -> {
+                val trimmedUrl = token.trimEnd('.', ',', ';', ':', '!', '?')
+                val trailingPunctuation = token.removePrefix(trimmedUrl)
+                withLink(LinkAnnotation.Url(url = trimmedUrl, styles = linkStyles)) {
+                    append(trimmedUrl)
+                }
+                if (trailingPunctuation.isNotEmpty()) {
+                    append(trailingPunctuation)
+                }
+            }
             token.startsWith("**") && token.endsWith("**") -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                     append(token.substring(2, token.length - 2))
@@ -428,7 +490,13 @@ private fun formatInlineMarkdown(
                     append(" ${token.substring(1, token.length - 1)} ")
                 }
             }
-            token.startsWith("_") && token.endsWith("_") -> {
+            token.startsWith("~~") && token.endsWith("~~") -> {
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    append(token.substring(2, token.length - 2))
+                }
+            }
+            (token.startsWith("_") && token.endsWith("_")) ||
+                (token.startsWith("*") && token.endsWith("*")) -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                     append(token.substring(1, token.length - 1))
                 }
@@ -453,7 +521,7 @@ private fun highlightCode(
         "fun", "val", "var", "interface", "class", "data", "sealed", "object",
         "return", "if", "else", "when", "suspend", "import", "package", "private",
         "public", "override", "true", "false", "null", "def", "async", "await",
-        "const", "let", "final", "void", "class", "extends", "implements",
+        "const", "let", "final", "void", "extends", "implements",
     )
     val tokenRegex = Regex("""(//[^\n]*|#[^\n]*|"[^"\n]*"|\b[A-Z][A-Za-z0-9_]*\b|\b[a-z_][a-zA-Z0-9_]*\b)""")
     var cursor = 0

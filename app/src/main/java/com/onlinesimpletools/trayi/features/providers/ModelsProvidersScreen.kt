@@ -1,6 +1,9 @@
 package com.onlinesimpletools.trayi.features.providers
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +15,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +29,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -44,11 +51,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.onlinesimpletools.R
 import com.onlinesimpletools.trayi.ai.contracts.ConnectionTestResult
@@ -58,6 +67,12 @@ import com.onlinesimpletools.trayi.ai.registry.PendingMilestoneAdapter
 import com.onlinesimpletools.trayi.app.TrayiUiState
 import com.onlinesimpletools.trayi.core.features.DeveloperFeature
 import com.onlinesimpletools.trayi.core.security.EndpointValidator
+import com.onlinesimpletools.ui.components.TrayiBadgeTone
+import com.onlinesimpletools.ui.components.TrayiDestructiveDialog
+import com.onlinesimpletools.ui.components.TrayiPageHeader
+import com.onlinesimpletools.ui.components.TrayiSectionHeader
+import com.onlinesimpletools.ui.components.TrayiSpacing
+import com.onlinesimpletools.ui.components.TrayiStatusBadge
 import com.onlinesimpletools.ui.icons.TrayiIcon
 import com.onlinesimpletools.ui.icons.TrayiIconSize
 import com.onlinesimpletools.ui.icons.TrayiIcons
@@ -68,7 +83,6 @@ private enum class ModelsScreenMode {
     SELECT_MODEL,
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsProvidersScreen(
     uiState: TrayiUiState,
@@ -95,9 +109,16 @@ fun ModelsProvidersScreen(
     var editingProfile by remember { mutableStateOf<ProviderProfile?>(null) }
     var deleteProfileTarget by remember { mutableStateOf<ProviderProfile?>(null) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var showByokDetails by remember { mutableStateOf(false) }
 
     val modelCountsByProfile = remember(uiState.availableModels) {
         uiState.availableModels.groupingBy { it.providerProfileId }.eachCount()
+    }
+    val liveProfiles = remember(uiState.providerProfiles) {
+        uiState.providerProfiles.filter { !it.isDevelopmentMock }
+    }
+    val mockProfiles = remember(uiState.providerProfiles) {
+        uiState.providerProfiles.filter { it.isDevelopmentMock }
     }
 
     Box(
@@ -106,8 +127,8 @@ fun ModelsProvidersScreen(
     ) {
         if (screenMode == ModelsScreenMode.PROVIDERS) {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(TrayiSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(TrayiSpacing.md),
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 760.dp)
@@ -115,36 +136,25 @@ fun ModelsProvidersScreen(
             ) {
                 // Header + Add Provider
                 item(key = "header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.models_title),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Direct BYOK provider routing · No Trayi proxy",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { showCreateSheet = true },
-                            modifier = Modifier.testTag("add_provider_button"),
-                        ) {
-                            TrayiIcon(
-                                icon = TrayiIcons.Add,
-                                contentDescription = null,
-                                size = TrayiIconSize.Small,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.models_add_provider))
-                        }
-                    }
+                    TrayiPageHeader(
+                        title = stringResource(R.string.models_title),
+                        subtitle = "Direct BYOK provider routing · No Trayi proxy",
+                        trailingAction = {
+                            FilledTonalButton(
+                                onClick = { showCreateSheet = true },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("add_provider_button"),
+                            ) {
+                                TrayiIcon(
+                                    icon = TrayiIcons.Add,
+                                    contentDescription = null,
+                                    size = TrayiIconSize.Small,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.models_add_provider))
+                            }
+                        },
+                    )
                 }
 
                 // Segmented Switch: Provider Management vs Provider-Scoped Model Selection
@@ -165,16 +175,16 @@ fun ModelsProvidersScreen(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isRestricted) {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
                         } else {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                         },
                         border = BorderStroke(
                             1.dp,
                             if (isRestricted) {
-                                MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                             } else {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                             },
                         ),
                         modifier = Modifier
@@ -186,19 +196,46 @@ fun ModelsProvidersScreen(
                                 .fillMaxWidth()
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isRestricted) {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TrayiIcon(
+                                    icon = uiState.selectedProfile?.let { TrayiIcons.forProviderType(it.providerType) }
+                                        ?: TrayiIcons.ModelChip,
+                                    contentDescription = null,
+                                    size = TrayiIconSize.Medium,
+                                    tint = if (isRestricted) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
-                                    text = stringResource(R.string.models_active_label).uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = stringResource(R.string.models_active_label),
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (isRestricted) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.primary
                                     },
                                 )
-                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     text = if (isRestricted) {
                                         stringResource(R.string.chat_dev_model_unavailable_title)
@@ -207,6 +244,8 @@ fun ModelsProvidersScreen(
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = if (isRestricted) {
@@ -216,9 +255,10 @@ fun ModelsProvidersScreen(
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
                             OutlinedButton(
                                 onClick = {
                                     focusedCatalogProfileId = if (isRestricted) {
@@ -228,6 +268,7 @@ fun ModelsProvidersScreen(
                                     }
                                     screenMode = ModelsScreenMode.SELECT_MODEL
                                 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.testTag("open_model_picker_button"),
                             ) {
                                 Text(stringResource(R.string.models_change_model))
@@ -236,82 +277,85 @@ fun ModelsProvidersScreen(
                     }
                 }
 
-                // Honest BYOK Billing & Encrypted Vault Notice
+                // Compact Collapsible BYOK & Encrypted Vault Security Strip
                 item(key = "byok_notice") {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showByokDetails = !showByokDetails }
+                            .testTag("byok_vault_summary"),
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TrayiIcon(
-                                    icon = TrayiIcons.Info,
+                                    icon = TrayiIcons.Lock,
                                     contentDescription = null,
                                     size = TrayiIconSize.Small,
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = stringResource(R.string.models_byok_notice_title),
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = if (uiState.isHardwareBackedVault) {
+                                        "BYOK · Keystore AES-256-GCM vault"
+                                    } else {
+                                        "BYOK · Encrypted credential vault"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.models_byok_notice_body),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                TrayiIcon(
-                                    icon = TrayiIcons.Lock,
-                                    contentDescription = null,
-                                    size = TrayiIconSize.Compact,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = if (uiState.isHardwareBackedVault) {
-                                        "Vault active: Android Keystore AES-256-GCM encrypted storage."
-                                    } else {
-                                        "Vault mode: In-memory test vault (Android Keystore activates on device)."
-                                    },
+                                    text = if (showByokDetails) "Hide" else "Details",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             }
-                            Text(
-                                text = if (uiState.isFeatureAvailable(DeveloperFeature.DEV_DIAGNOSTIC_UI)) {
-                                    stringResource(R.string.models_milestone_notice)
-                                } else {
-                                    stringResource(R.string.models_production_notice)
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            AnimatedVisibility(visible = showByokDetails) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.models_byok_notice_body),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = if (uiState.isFeatureAvailable(DeveloperFeature.DEV_DIAGNOSTIC_UI)) {
+                                            stringResource(R.string.models_milestone_notice)
+                                        } else {
+                                            stringResource(R.string.models_production_notice)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                // Configured Providers Section (management only — never dumps all catalogs inline)
+                // Live BYOK Providers Section
                 item(key = "providers_header") {
-                    Text(
-                        text = stringResource(R.string.models_providers_section),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                    TrayiSectionHeader(
+                        title = stringResource(R.string.models_providers_section),
+                        trailing = {
+                            Text(
+                                text = "${liveProfiles.size} configured",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
                     )
                 }
 
-                items(uiState.providerProfiles, key = { it.id }) { profile ->
+                items(liveProfiles, key = { it.id }) { profile ->
                     val cachedCount = modelCountsByProfile[profile.id] ?: 0
                     ProviderProfileCard(
                         profile = profile,
@@ -327,18 +371,55 @@ fun ModelsProvidersScreen(
                             screenMode = ModelsScreenMode.SELECT_MODEL
                         },
                         onConfigure = { editingProfile = profile },
-                        onSelectForChat = {
-                            onSelectProvider(profile.id)
-                        },
+                        onSelectForChat = { onSelectProvider(profile.id) },
                         onDeleteKey = { onDeleteKey(profile.id) },
                         onDeleteProfile = { deleteProfileTarget = profile },
                     )
                 }
 
+                // Separate Developer Testing Section when Developer Mode is ON
+                if (mockProfiles.isNotEmpty()) {
+                    item(key = "dev_providers_header") {
+                        Spacer(Modifier.height(4.dp))
+                        TrayiSectionHeader(
+                            title = "Developer testing",
+                            trailing = {
+                                TrayiStatusBadge(
+                                    label = "Simulated",
+                                    tone = TrayiBadgeTone.WARNING,
+                                    showDot = true,
+                                )
+                            },
+                        )
+                    }
+
+                    items(mockProfiles, key = { it.id }) { profile ->
+                        val cachedCount = modelCountsByProfile[profile.id] ?: 0
+                        ProviderProfileCard(
+                            profile = profile,
+                            cachedModelCount = cachedCount,
+                            isActiveProfile = profile.id == uiState.selectedProviderProfileId,
+                            isTesting = uiState.testingProfileId == profile.id,
+                            isRefreshingModels = uiState.refreshingModelsProfileId == profile.id,
+                            testResult = uiState.connectionTestResults[profile.id],
+                            onTestConnection = { onTestConnection(profile.id) },
+                            onRefreshModels = { onRefreshModels(profile.id) },
+                            onBrowseModels = {
+                                focusedCatalogProfileId = profile.id
+                                screenMode = ModelsScreenMode.SELECT_MODEL
+                            },
+                            onConfigure = { editingProfile = profile },
+                            onSelectForChat = { onSelectProvider(profile.id) },
+                            onDeleteKey = { onDeleteKey(profile.id) },
+                            onDeleteProfile = { deleteProfileTarget = profile },
+                        )
+                    }
+                }
+
                 item(key = "providers_bottom_spacer") { Spacer(Modifier.height(12.dp)) }
             }
         } else {
-            // Provider-Scoped Model Selection View (isolated per provider, lazy + searchable/filterable)
+            // Provider-Scoped Model Selection View
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -347,7 +428,7 @@ fun ModelsProvidersScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     ModelsModeSegmentedRow(
                         screenMode = screenMode,
@@ -397,30 +478,16 @@ fun ModelsProvidersScreen(
     }
 
     deleteProfileTarget?.let { target ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { deleteProfileTarget = null },
-            title = { Text("Delete provider profile?") },
-            text = {
-                Text(
-                    "Removes '${target.displayName}' and its cached models from local storage. Any API key stored solely for this profile will also be deleted from the encrypted vault.",
-                )
+        TrayiDestructiveDialog(
+            title = "Delete provider profile?",
+            message = "Removes '${target.displayName}' and its cached models from local storage. Any API key stored solely for this profile will also be deleted from the encrypted vault.",
+            confirmLabel = "Delete",
+            confirmTag = "confirm_delete_profile_button",
+            onConfirm = {
+                onDeleteProfile(target.id)
+                deleteProfileTarget = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteProfile(target.id)
-                        deleteProfileTarget = null
-                    },
-                    modifier = Modifier.testTag("confirm_delete_profile_button"),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteProfileTarget = null }) {
-                    Text(stringResource(R.string.chat_cancel_action))
-                }
-            },
+            onDismiss = { deleteProfileTarget = null },
         )
     }
 }
@@ -456,6 +523,7 @@ private fun ModelsModeSegmentedRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderProfileCard(
     profile: ProviderProfile,
@@ -475,77 +543,95 @@ private fun ProviderProfileCard(
     val trayiColors = LocalTrayiColors.current
 
     val badgeLabel = when {
-        profile.isDevelopmentMock -> "DEV MOCK"
-        profile.providerType.isLiveAdapterReady -> "LIVE READY"
-        else -> "BLUEPRINT"
+        profile.isDevelopmentMock -> "Dev Mock"
+        isActiveProfile -> "Active"
+        profile.providerType.isLiveAdapterReady -> "Ready"
+        else -> "Blueprint"
     }
-    val badgeBg = when {
-        profile.isDevelopmentMock -> MaterialTheme.colorScheme.tertiaryContainer
-        profile.providerType.isLiveAdapterReady -> trayiColors.successContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val badgeFg = when {
-        profile.isDevelopmentMock -> MaterialTheme.colorScheme.onTertiaryContainer
-        profile.providerType.isLiveAdapterReady -> trayiColors.success
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val badgeTone = when {
+        profile.isDevelopmentMock -> TrayiBadgeTone.WARNING
+        isActiveProfile -> TrayiBadgeTone.ACCENT
+        profile.providerType.isLiveAdapterReady -> TrayiBadgeTone.SUCCESS
+        else -> TrayiBadgeTone.NEUTRAL
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isActiveProfile) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        shape = RoundedCornerShape(16.dp),
+        color = if (profile.isDevelopmentMock) {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        } else if (isActiveProfile) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = if (isActiveProfile) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("provider_card_${profile.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (profile.isDevelopmentMock) {
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     TrayiIcon(
                         icon = TrayiIcons.forProviderType(profile.providerType),
                         contentDescription = null,
-                        size = TrayiIconSize.Default,
-                        tint = if (profile.isDevelopmentMock) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        size = TrayiIconSize.Medium,
+                        tint = if (profile.isDevelopmentMock) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                     )
-                    Column {
-                        Text(
-                            text = profile.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = profile.baseUrl.ifBlank { "No URL configured · Tap Configure to set endpoint" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg,
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = badgeLabel,
+                        text = profile.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = profile.baseUrl.ifBlank { "No URL configured · Tap Configure" },
                         style = MaterialTheme.typography.labelSmall,
-                        color = badgeFg,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+
+                TrayiStatusBadge(
+                    label = badgeLabel,
+                    tone = badgeTone,
+                    showDot = true,
+                )
             }
 
             Text(
@@ -560,12 +646,14 @@ private fun ProviderProfileCard(
                 val isMissingRequiredLiveKey = !hasKey && profile.requiresApiKey && profile.providerType.isLiveAdapterReady
                 if (isMissingRequiredLiveKey) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                        modifier = Modifier.testTag("credential_status_${profile.id}"),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("credential_status_${profile.id}"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -619,7 +707,7 @@ private fun ProviderProfileCard(
 
             testResult?.let { result ->
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = if (result.success) trayiColors.successContainer else MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -652,14 +740,15 @@ private fun ProviderProfileCard(
                 }
             }
 
-            @OptIn(ExperimentalLayoutApi::class)
+            // Primary Provider Actions
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 OutlinedButton(
                     onClick = onTestConnection,
                     enabled = !isTesting,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("test_connection_${profile.id}"),
                 ) {
                     if (isTesting) {
@@ -681,8 +770,9 @@ private fun ProviderProfileCard(
                 }
 
                 if (!profile.isDevelopmentMock) {
-                    TextButton(
+                    FilledTonalButton(
                         onClick = onConfigure,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("configure_provider_${profile.id}"),
                     ) {
                         TrayiIcon(
@@ -690,7 +780,7 @@ private fun ProviderProfileCard(
                             contentDescription = null,
                             size = TrayiIconSize.Compact,
                         )
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text("Configure")
                     }
                 }
@@ -699,6 +789,7 @@ private fun ProviderProfileCard(
                     TextButton(
                         onClick = onRefreshModels,
                         enabled = !isRefreshingModels,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("refresh_models_${profile.id}"),
                     ) {
                         if (isRefreshingModels) {
@@ -722,6 +813,7 @@ private fun ProviderProfileCard(
 
                 TextButton(
                     onClick = onBrowseModels,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("browse_models_${profile.id}"),
                 ) {
                     TrayiIcon(
@@ -736,41 +828,56 @@ private fun ProviderProfileCard(
                 if (!isActiveProfile && profile.providerType.isLiveAdapterReady) {
                     TextButton(
                         onClick = onSelectForChat,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("use_provider_${profile.id}"),
                     ) {
                         Text("Use in Chat")
                     }
                 }
+            }
 
-                if (profile.credentialRef?.hasStoredSecret == true) {
-                    TextButton(
-                        onClick = onDeleteKey,
-                        modifier = Modifier.testTag("delete_key_${profile.id}"),
-                    ) {
-                        TrayiIcon(
-                            icon = TrayiIcons.KeyOff,
-                            contentDescription = null,
-                            size = TrayiIconSize.Compact,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Remove Key", color = MaterialTheme.colorScheme.error)
+            // Quietly separated destructive actions so they cannot be tapped accidentally near Refresh/Models
+            val hasStoredKey = profile.credentialRef?.hasStoredSecret == true
+            val canDeleteProfile = !profile.isDevelopmentMock
+            if (hasStoredKey || canDeleteProfile) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasStoredKey) {
+                        TextButton(
+                            onClick = onDeleteKey,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("delete_key_${profile.id}"),
+                        ) {
+                            TrayiIcon(
+                                icon = TrayiIcons.KeyOff,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Remove Key", color = MaterialTheme.colorScheme.error)
+                        }
                     }
-                }
 
-                if (!profile.isDevelopmentMock) {
-                    TextButton(
-                        onClick = onDeleteProfile,
-                        modifier = Modifier.testTag("delete_profile_${profile.id}"),
-                    ) {
-                        TrayiIcon(
-                            icon = TrayiIcons.Delete,
-                            contentDescription = null,
-                            size = TrayiIconSize.Compact,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Delete Profile", color = MaterialTheme.colorScheme.error)
+                    if (canDeleteProfile) {
+                        TextButton(
+                            onClick = onDeleteProfile,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("delete_profile_${profile.id}"),
+                        ) {
+                            TrayiIcon(
+                                icon = TrayiIcons.Delete,
+                                contentDescription = null,
+                                size = TrayiIconSize.Compact,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Delete Profile", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -841,6 +948,8 @@ private fun ProviderConfigSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

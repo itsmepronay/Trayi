@@ -12,25 +12,26 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -141,12 +142,23 @@ fun TrayiApp(
         }
     }
 
+    @Suppress("UnusedBoxWithConstraintsScope")
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(12.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        actionColor = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
             bottomBar = {
                 if (!useNavigationRail) {
                     TrayiBottomNavigationBar(
@@ -159,15 +171,16 @@ fun TrayiApp(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
             ) {
                 if (useNavigationRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        windowInsets = WindowInsets(0),
                         modifier = Modifier
                             .fillMaxHeight()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
+                            .padding(vertical = 8.dp)
                             .testTag("side_navigation_rail"),
                     ) {
                         trayiNavItems.forEach { item ->
@@ -281,31 +294,34 @@ private fun TrayiBottomNavigationBar(
             .fillMaxWidth()
             .testTag("bottom_navigation_bar"),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(NavigationBarDefaults.windowInsets),
-        ) {
-            Row(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .defaultMinSize(minHeight = 80.dp)
-                    .selectableGroup(),
-                verticalAlignment = Alignment.Top,
+                    .windowInsetsPadding(NavigationBarDefaults.windowInsets),
             ) {
-                trayiNavItems.forEach { item ->
-                    val selected = currentRoute == item.route
-                    val label = stringResource(item.labelRes)
-                    TrayiBottomNavItem(
-                        item = item,
-                        label = label,
-                        selected = selected,
-                        onClick = { onNavigate(item.route) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag(item.testTag),
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .defaultMinSize(minHeight = 80.dp)
+                        .selectableGroup(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    trayiNavItems.forEach { item ->
+                        val selected = currentRoute == item.route
+                        val label = stringResource(item.labelRes)
+                        TrayiBottomNavItem(
+                            item = item,
+                            label = label,
+                            selected = selected,
+                            onClick = { onNavigate(item.route) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(item.testTag),
+                        )
+                    }
                 }
             }
         }

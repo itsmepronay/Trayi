@@ -1,6 +1,7 @@
 package com.onlinesimpletools.trayi.features.conversations
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,23 +13,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,10 @@ import com.onlinesimpletools.trayi.app.TrayiUiState
 import com.onlinesimpletools.trayi.core.features.DeveloperFeature
 import com.onlinesimpletools.trayi.core.features.DeveloperFeaturePolicy
 import com.onlinesimpletools.trayi.features.chat.RenameConversationDialog
+import com.onlinesimpletools.ui.components.TrayiDestructiveDialog
+import com.onlinesimpletools.ui.components.TrayiEmptyState
+import com.onlinesimpletools.ui.components.TrayiPageHeader
+import com.onlinesimpletools.ui.components.TrayiSpacing
 import com.onlinesimpletools.ui.icons.TrayiIcon
 import com.onlinesimpletools.ui.icons.TrayiIconSize
 import com.onlinesimpletools.ui.icons.TrayiIcons
@@ -75,26 +80,26 @@ fun ConversationsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 760.dp)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = TrayiSpacing.lg),
         ) {
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = stringResource(R.string.conversations_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Stored locally on this device · ${uiState.conversations.size} saved",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Spacer(Modifier.height(TrayiSpacing.lg))
+            TrayiPageHeader(
+                title = stringResource(R.string.conversations_title),
+                subtitle = "Stored locally on this device · ${uiState.conversations.size} saved",
             )
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(TrayiSpacing.md))
 
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text(stringResource(R.string.conversations_search_placeholder)) },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.conversations_search_placeholder),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
                     TrayiIcon(
                         icon = TrayiIcons.Search,
@@ -118,58 +123,42 @@ fun ConversationsScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    unfocusedBorderColor = Color.Transparent,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("conversations_search_input"),
             )
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(TrayiSpacing.md))
 
             val displayed = uiState.filteredConversations
             if (displayed.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(bottom = 64.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(24.dp),
-                    ) {
-                        TrayiIcon(
-                            icon = TrayiIcons.Chat,
-                            contentDescription = null,
-                            size = TrayiIconSize.EmptyState,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (uiState.searchQuery.isBlank()) {
-                                stringResource(R.string.conversations_empty_title)
-                            } else {
-                                stringResource(R.string.conversations_no_search_results)
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.conversations_empty_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    TrayiEmptyState(
+                        title = if (uiState.searchQuery.isBlank()) {
+                            stringResource(R.string.conversations_empty_title)
+                        } else {
+                            stringResource(R.string.conversations_no_search_results)
+                        },
+                        subtitle = stringResource(R.string.conversations_empty_subtitle),
+                        icon = TrayiIcons.Conversations,
+                    )
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 88.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -191,13 +180,21 @@ fun ConversationsScreen(
 
         ExtendedFloatingActionButton(
             onClick = onNewConversation,
-            icon = { TrayiIcon(icon = TrayiIcons.Add, contentDescription = null, size = TrayiIconSize.Medium) },
+            icon = {
+                TrayiIcon(
+                    icon = TrayiIcons.NewChat,
+                    contentDescription = null,
+                    size = TrayiIconSize.Medium,
+                )
+            },
             text = { Text(stringResource(R.string.chat_new_conversation)) },
+            shape = RoundedCornerShape(16.dp),
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(TrayiSpacing.lg)
                 .testTag("conversations_new_chat_fab"),
         )
     }
@@ -214,30 +211,16 @@ fun ConversationsScreen(
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.conversations_delete_title)) },
-            text = { Text(stringResource(R.string.conversations_delete_message)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteConversation(target.id)
-                        deleteTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_conversation_button"),
-                ) {
-                    Text(stringResource(R.string.conversations_delete_action))
-                }
+        TrayiDestructiveDialog(
+            title = stringResource(R.string.conversations_delete_title),
+            message = stringResource(R.string.conversations_delete_message),
+            confirmLabel = stringResource(R.string.conversations_delete_action),
+            confirmTag = "confirm_delete_conversation_button",
+            onConfirm = {
+                onDeleteConversation(target.id)
+                deleteTarget = null
             },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text(stringResource(R.string.chat_cancel_action))
-                }
-            },
+            onDismiss = { deleteTarget = null },
         )
     }
 }
@@ -265,36 +248,51 @@ private fun ConversationListCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (isActive) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        border = if (isActive) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("conversation_card_${conversation.id}"),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 6.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = preview,
@@ -303,21 +301,25 @@ private fun ConversationListCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (showDevDiagnostics || !isMockModelBadge) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             Text(
                                 text = conversation.activeModelId,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .widthIn(max = 180.dp)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
                     }
@@ -325,6 +327,7 @@ private fun ConversationListCard(
                         text = "${conversation.messages.size} msgs · $formattedTime",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
                 }
             }
@@ -359,7 +362,12 @@ private fun ConversationListCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.conversations_delete_action)) },
+                        text = {
+                            Text(
+                                text = stringResource(R.string.conversations_delete_action),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
                         leadingIcon = {
                             TrayiIcon(
                                 icon = TrayiIcons.Delete,

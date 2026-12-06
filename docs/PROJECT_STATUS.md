@@ -83,6 +83,14 @@
 - **Automated Tests:**
   - Added `DeveloperModeAndFeaturePolicyTest` covering fresh-install defaults, restart persistence, mock/GA provider visibility, `FeatureReleaseStatus` separation invariant, execution & `/error` command blocking, safe ON ↔ OFF transitions, and preservation of chat history and API keys.
 
+## UI/UX Modernization Pass (Complete)
+
+### Completed Work
+- **Shared Design Tokens & Components (`ui/components/TrayiComponents.kt`):** Added `TrayiSpacing`, `TrayiLotusEmblem` (incorporating `R.drawable.ic_launcher_monochrome` into the brand halo), `TrayiPageHeader`, `TrayiSectionHeader`, `TrayiStatusBadge` (sentence-case tones), `TrayiSurfaceCard`, `TrayiEmptyState`, and `TrayiDestructiveDialog`.
+- **Chat, Markdown & Attachments Polish:** Refined `ChatTopHeader`, removed redundant visible `"You"` badges while keeping TalkBack semantics, upgraded `ChatComposer` into a focus-aware `24.dp` pill container, fixed `TrayiApp` nested `consumeWindowInsets(innerPadding)` and `NavigationRail` double-insets, and enhanced `MarkdownMessageContent` with clickable links (`LinkAnnotation.Url`), italic/strikethrough/horizontal rules, flexible tables, and full-height blockquotes.
+- **Conversations, Models & Settings Restraint:** Cleaned up ALL-CAPS badges and stale milestone copy (`strings.xml`, `ProviderModels.kt`, `DevelopmentMockProvider.kt`), added collapsible BYOK vault & Privacy detail sections, separated `Configured providers` from `Developer testing` on Models, and separated destructive `Remove Key` / `Delete Profile` actions from routine controls.
+- **Verification:** Added `UiModernizationTest` (Markdown, Models/Developer Mode separation, collapsible BYOK/Privacy disclosures, `w840dp-h1000dp` tablet `NavigationRail`, and `w320dp-h568dp` touch targets) and verified all 4 destinations on `emulator-5554`.
+
 ## Recommended Next Increment: Milestone 6B — Release Hardening & Polish
 1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 6 live providers (OpenAI Native, Ollama, OpenRouter, Claude, Gemini, Custom OpenAI-Compatible).
 2. Signed release AAB verification and Google Play pre-launch checklist.

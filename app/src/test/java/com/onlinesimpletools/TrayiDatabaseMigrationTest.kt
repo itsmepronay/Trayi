@@ -54,20 +54,7 @@ class TrayiDatabaseMigrationTest {
     }
 
     private fun loadExportedSchemaV1(): JSONObject {
-        val assetPath = "com.example.trayi.data.local.database.TrayiDatabase/1.json"
-        val jsonText = runCatching {
-            context.assets.open(assetPath).bufferedReader().use { it.readText() }
-        }.getOrElse {
-            // Fallback for working-directory execution outside packaged test assets
-            val candidates = listOf(
-                File("schemas/$assetPath"),
-                File("app/schemas/$assetPath"),
-            )
-            val file = candidates.firstOrNull { it.exists() }
-                ?: error("Exported Room schema 1.json not found in test assets or schemas directory")
-            file.readText()
-        }
-        return JSONObject(jsonText)
+        return loadExportedSchema(1)
     }
 
     private fun createV1DatabaseFromExportedSchema(dbName: String): File {
@@ -229,19 +216,31 @@ class TrayiDatabaseMigrationTest {
     }
 
     private fun loadExportedSchema(version: Int): JSONObject {
-        val assetPath = "com.example.trayi.data.local.database.TrayiDatabase/$version.json"
-        val jsonText = runCatching {
-            context.assets.open(assetPath).bufferedReader().use { it.readText() }
-        }.getOrElse {
-            val candidates = listOf(
+        val currentSchemaDir = TrayiDatabase::class.java.name
+        val candidateDirs = buildList {
+            add(currentSchemaDir)
+            // v1 was exported prior to the com.example -> com.onlinesimpletools package migration.
+            if (version == 1) {
+                add("com.example.trayi.data.local.database.TrayiDatabase")
+            }
+        }
+        for (schemaDir in candidateDirs) {
+            val assetPath = "$schemaDir/$version.json"
+            val fromAssets = runCatching {
+                context.assets.open(assetPath).bufferedReader().use { it.readText() }
+            }.getOrNull()
+            if (fromAssets != null) {
+                return JSONObject(fromAssets)
+            }
+            val file = listOf(
                 File("schemas/$assetPath"),
                 File("app/schemas/$assetPath"),
-            )
-            val file = candidates.firstOrNull { it.exists() }
-                ?: error("Exported Room schema $version.json not found in test assets or schemas directory")
-            file.readText()
+            ).firstOrNull { it.exists() }
+            if (file != null) {
+                return JSONObject(file.readText())
+            }
         }
-        return JSONObject(jsonText)
+        error("Exported Room schema $version.json not found in test assets or schemas directory for $currentSchemaDir")
     }
 
     @Test
