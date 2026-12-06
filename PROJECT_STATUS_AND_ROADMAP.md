@@ -74,7 +74,7 @@ Trayi is a privacy-first, local-first, Bring-Your-Own-Key (BYOK) multi-LLM Andro
 
 The application follows a clean single-module (`:app`) **MVVM + Repository + Service Locator (`TrayiContainer`)** architecture across **49 main Kotlin files (~21,155 lines in core feature/provider/attachment packages)** and **20 unit/Robolectric test files**.
 
-### 3.1 Module & Package Layout (`app/src/main/java/com/example/`)
+### 3.1 Module & Package Layout (`onlinesimpletools`)
 
 - **`MainActivity.kt` & `trayi/app/`**
   - `MainActivity`: Enables `enableEdgeToEdge()`, hosts `TrayiApp`, and supplies `TrayiContainer` via `TrayiViewModel.Factory`.
@@ -307,7 +307,7 @@ All verification commands were executed freshly against the unmodified repositor
 - **Priority:** P0
 - **Rationale:** The full unit/Robolectric test suite currently fails (`159/160`) on a clean `--rerun-tasks` run, breaking CI trustworthiness and masking real regressions.
 - **Dependencies:** None.
-- **Relevant files/modules:** `app/src/test/java/com/example/ExampleRobolectricTest.kt`, `app/src/main/java/com/example/trayi/app/TrayiViewModel.kt`, `app/src/main/java/com/example/trayi/data/local/repositories/RoomTrayiRepository.kt`.
+- **Relevant files/modules:** `onlinesimpletools`, `onlinesimpletools`, `onlinesimpletools`.
 - **Definition of done:** All Compose/Robolectric tests deterministically clear/cancel `TrayiViewModel` (and await coroutine shutdown) before closing in-memory `TrayiDatabase` instances; no `UncaughtExceptionsBeforeTest` or `SQLiteConnectionPool` closed exceptions appear in test stderr.
 - **Required automated/manual verification:** Run `gradle :app:testDebugUnitTest --rerun-tasks` 3 consecutive times with 100% pass rate (`160/160`, 0 failures) and verify clean stderr in `TEST-com.example.ExampleRobolectricTest.xml`.
 
@@ -333,7 +333,7 @@ All verification commands were executed freshly against the unmodified repositor
 - **Priority:** P1
 - **Rationale:** End users should never see `"Milestone 3"` in Settings or `"Milestone 6A Active"` in Models, and developers in Android Studio need accurate docs reflecting Room v2, attachments, and current providers.
 - **Dependencies:** None.
-- **Relevant files/modules:** `app/src/main/java/com/example/trayi/features/settings/SettingsScreen.kt`, `app/src/main/res/values/strings.xml`, `README.md`, `docs/PROJECT_STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/PROVIDER_GUIDE.md`, `docs/SECURITY.md`.
+- **Relevant files/modules:** `onlinesimpletools`, `app/src/main/res/values/strings.xml`, `README.md`, `docs/PROJECT_STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/PROVIDER_GUIDE.md`, `docs/SECURITY.md`.
 - **Definition of done:** Settings About card displays `BuildConfig.VERSION_NAME` and accurate product summary; Models notice removes internal milestone labels; all `docs/*.md` reflect Room v2, 6 live providers, attachments, and `com.onlinesimpletools.trayi`.
 - **Required automated/manual verification:** `gradle :app:assembleDebug` + Robolectric UI test verifying Settings About text and Models header.
 

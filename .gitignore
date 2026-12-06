@@ -1,18 +1,43 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+**/build/
+/captures
+.externalNativeBuild
+.cxx
+app/release/
+*.apk
+*.ap_
+*.aab
+
+# Local configuration & secrets
+local.properties
+.env
+.env.*
+!.env.example
+
+# Signing keys & keystores
+*.jks
+*.keystore
+*.p12
+*.pfx
+debug.keystore
+
+# Android Studio / IntelliJ IDEA (keep shared project config, ignore local/user state)
 *.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
+/.idea/caches/
+/.idea/libraries/
 /.idea/modules.xml
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/appInsightsSettings.xml
+/.idea/shelf/
+
+# Logs, temporary files & OS artifacts
+*.log
+*.hprof
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-.env
-debug.keystore
+Thumbs.db

@@ -22,6 +22,10 @@
     <string name="chat_copied_snackbar">Copied to clipboard</string>
     <string name="chat_dev_mock_banner">Development Mock Active — Simulated local responses, not live AI output</string>
     <string name="chat_dev_mock_badge">DEV MOCK</string>
+    <string name="chat_dev_model_unavailable_title">Development Mock unavailable</string>
+    <string name="chat_dev_model_unavailable_body">This thread uses a development-only model while Developer Mode is off. Choose a generally available provider and model to continue.</string>
+    <string name="chat_choose_model_action">Choose Model</string>
+    <string name="chat_composer_select_model_placeholder">Select a provider and model to message…</string>
     <string name="chat_state_submitting">Preparing request…</string>
     <string name="chat_state_streaming">Streaming response…</string>
     <string name="chat_state_cancelled">Generation stopped by user</string>
@@ -73,6 +77,7 @@
     <string name="models_refreshing_models">Refreshing…</string>
     <string name="models_byok_notice_title">Bring Your Own Key (BYOK)</string>
     <string name="models_byok_notice_body">Trayi connects directly to the provider you configure. API usage is billed by your provider separately from consumer web subscriptions such as ChatGPT, Claude, or Google AI plans.</string>
+    <string name="models_production_notice">Direct BYOK routing across OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama, and Custom OpenAI-Compatible servers with local Room SQLite storage and Android Keystore AES-GCM credential encryption.</string>
     <string name="models_milestone_notice">Milestone 6A Active: Native OpenAI, Google Gemini, Anthropic Claude, OpenRouter, Ollama (local/LAN/HTTPS proxy), and Custom OpenAI-Compatible live providers are ready alongside Room SQLite persistence and Android Keystore AES-GCM credential storage.</string>
     <string name="models_custom_endpoint_title">Configure Provider Profile</string>
     <string name="models_display_name_label">Display name</string>
@@ -97,5 +102,11 @@
     <string name="settings_clear_all_dialog_title">Delete all local data?</string>
     <string name="settings_clear_all_dialog_body">All local conversations and messages will be permanently cleared. This action cannot be undone.</string>
     <string name="settings_clear_all_confirm">Delete all</string>
+    <string name="settings_developer_section">Developer</string>
+    <string name="settings_developer_mode_title">Developer Mode</string>
+    <string name="settings_developer_mode_subtitle">Show experimental features, mock providers, and developer testing tools.</string>
+    <string name="settings_developer_mode_active_note">Development Mock provider, simulated /error triggers, and internal preview labels are currently visible.</string>
     <string name="settings_about_section">About Trayi</string>
+    <string name="settings_about_title">Trayi</string>
+    <string name="settings_about_body">Conversations, model catalogs, and settings stay locally on your device in Room SQLite. API keys remain exclusively inside Android Keystore AES-256-GCM encrypted storage.</string>
 </resources>

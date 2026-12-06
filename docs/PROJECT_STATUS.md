@@ -69,6 +69,20 @@
 - **Live OpenAI API & Physical Device Verification:** Live calls against `api.openai.com` with a real user API key, hardware-backed Android Keystore encryption, and physical-device QA were not executed in this cloud build environment and must be verified manually on a physical Android device or emulator (see `docs/DEVELOPMENT_GUIDE.md` §4E).
 - **Deferred OpenAI Features:** OpenAI Responses API (`/v1/responses`), multimodal attachments (images/files/audio), tool/function calling, structured output schemas, and collapsible reasoning summaries remain outside Milestone 6A.
 
+## Centralized Developer Mode & Feature Rollout System (Complete)
+
+### Completed Work
+- **Centralized Policy & Persistence (`core/features/`):**
+  - Added [`FeaturePolicy.kt`](../app/src/main/java/com/onlinesimpletools/trayi/core/features/FeaturePolicy.kt) defining `FeatureReleaseStatus` (`DEVELOPMENT_ONLY`, `EXPERIMENTAL`, `GENERAL_AVAILABILITY`), `DeveloperFeature` (`DEVELOPMENT_MOCK_PROVIDER`, `MOCK_ERROR_TRIGGERS`, `DEV_DIAGNOSTIC_UI`), and `DeveloperFeaturePolicy`.
+  - Added [`DeveloperModePreferences.kt`](../app/src/main/java/com/onlinesimpletools/trayi/core/features/DeveloperModePreferences.kt) (`SharedPreferencesDeveloperModePreferences` backed by `trayi_developer_preferences`) with synchronous startup restore defaulting to `false` (OFF), requiring zero Room schema migrations (`TrayiDatabase` remains untouched).
+- **UI & Execution Gating Across App Layers:**
+  - Added **Developer Mode** switch under **Settings** using Trayi's M3 dark/teal design system and Material Symbols `Code` icon.
+  - Defaulted fresh installs to clean `"Trayi"` branding and generally available defaults (`profile_openai_blueprint` / `gpt-4.1-mini`), hiding `Development Mock (Local)`, mock models (`mock/trayi-fast`, `mock/trayi-code`), `dev_mock_banner`, `DEV MOCK` badges, ` (Dev Preview)` titles, internal milestone notes, and `/error rate_limit` starter chips unless Developer Mode is enabled.
+  - Enforced execution gating in `TrayiViewModel`, `ProviderRegistry.resolve(profile, policy)`, and `DevelopmentMockProvider` (`isErrorTriggersEnabled`).
+  - Implemented safe ON → OFF transitions: stops active mock generation, preserves history and Keystore credentials, avoids silently switching to a paid/live provider, and displays a **"Choose Model"** recovery banner in Chat.
+- **Automated Tests:**
+  - Added `DeveloperModeAndFeaturePolicyTest` covering fresh-install defaults, restart persistence, mock/GA provider visibility, `FeatureReleaseStatus` separation invariant, execution & `/error` command blocking, safe ON ↔ OFF transitions, and preservation of chat history and API keys.
+
 ## Recommended Next Increment: Milestone 6B — Release Hardening & Polish
 1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 6 live providers (OpenAI Native, Ollama, OpenRouter, Claude, Gemini, Custom OpenAI-Compatible).
 2. Signed release AAB verification and Google Play pre-launch checklist.

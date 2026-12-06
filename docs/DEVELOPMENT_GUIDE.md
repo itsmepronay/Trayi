@@ -22,10 +22,35 @@ gradle :app:lintDebug
 
 > In Android Studio terminals that include the Gradle wrapper, you may substitute `./gradlew` if you generate one locally; this cloud build container uses `gradle` directly.
 
+## 2A. Developer Mode & Feature Rollout Policy
+
+Every new experimental, mock, or diagnostic capability in Trayi must be implemented behind **Developer Mode**, verified during development, and promoted to `GENERAL_AVAILABILITY` only after passing acceptance criteria.
+
+### Using Developer Mode in the App
+- **Default state:** **OFF** (`false`) on fresh installs. Standard users see clean `"Trayi"` branding and only generally available (GA) providers.
+- **How to toggle:** Open **Settings → Developer Mode** (*"Show experimental features, mock providers, and developer testing tools."*). Selection persists synchronously in `trayi_developer_preferences` across restarts.
+- **Safe transitions:**
+  - **OFF → ON:** Reveals local dev features without switching the active provider/model or making unsolicited network requests.
+  - **ON → OFF:** Immediately hides dev UI and stops any active mock generation while preserving all conversation history, configured providers, models, and encrypted Keystore API keys. If a mock model was selected, Trayi **never** silently switches to a live/paid provider; instead it blocks sends cleanly and displays a **"Choose Model"** recovery banner.
+
+### Inventory of Currently Gated Dev-Only Features
+| `DeveloperFeature` | Default Status | What It Gates |
+| --- | --- | --- |
+| `DEVELOPMENT_MOCK_PROVIDER` | `DEVELOPMENT_ONLY` | `Development Mock (Local)` (`profile_dev_mock`), `Trayi Mock Fast` (`mock/trayi-fast`), `Trayi Mock Coder` (`mock/trayi-code`), and execution in `ProviderRegistry` / `TrayiViewModel`. |
+| `MOCK_ERROR_TRIGGERS` | `DEVELOPMENT_ONLY` | `/error rate_limit` empty-state starter chip and `/error auth`, `/error rate_limit`, `/error billing`, `/error network`, `/error timeout`, `/error ollama`, `/error malformed` commands in `DevelopmentMockProvider`. |
+| `DEV_DIAGNOSTIC_UI` | `DEVELOPMENT_ONLY` | `DEV MOCK` badges, `dev_mock_banner`, ` (Dev Preview)` title suffix, `mock/*` conversation pills, and internal milestone labels in Settings / Models. |
+
+### Adding and Promoting a New Feature
+1. **Register in [`FeaturePolicy.kt`](../app/src/main/java/com/onlinesimpletools/trayi/core/features/FeaturePolicy.kt):** Add a `DeveloperFeature` enum entry with `defaultStatus = FeatureReleaseStatus.EXPERIMENTAL`.
+2. **Gate both UI and execution:** Check `uiState.isFeatureAvailable(DeveloperFeature.YOUR_FEATURE)` in Compose UI and `featurePolicy.isAvailable(DeveloperFeature.YOUR_FEATURE)` in `TrayiViewModel`, repositories, or providers.
+3. **Test both states:** Add unit/Robolectric UI tests verifying hidden/blocked behavior when Developer Mode is **OFF**, functional behavior when **ON**, and safe ON → OFF transition behavior.
+4. **Promote intentionally:** Only after acceptance criteria pass, update the feature's `defaultStatus` to `FeatureReleaseStatus.GENERAL_AVAILABILITY`.
+5. **Release-build consideration:** Runtime feature gating prevents exposure and execution when OFF, but does not remove unreachable Kotlin bytecode from release APKs unless placed in `src/debug/` or stripped by R8.
+
 ## 3. Manual Verification: Local Persistence Across App Restarts (Android Studio)
 
 1. Launch **Trayi** on an Android emulator or physical device.
-2. In **Chat**, create a new conversation and send two prompts (using **Development Mock** or a configured live **OpenAI-Compatible** profile).
+2. In **Chat**, create a new conversation and send two prompts (using a configured live provider, or enable **Settings → Developer Mode** first if testing locally with **Development Mock**).
 3. Rename the conversation in the **Conversations** tab and verify its updated title appears at the top of the list.
 4. In **Settings**, switch the theme (for example, to **Dark**).
 5. In **Models**, tap **Add Provider**, save a custom **OpenAI-Compatible** profile with a custom base URL, model ID, non-secret custom header (e.g., `X-Team: mobile`), and an API key.
@@ -52,7 +77,7 @@ gradle :app:lintDebug
    - **API key:** paste your own provider API key (masked by default; encrypted immediately into Android Keystore AES-256-GCM inside `noBackupFilesDir`)
 5. Tap **Validate & Save Profile**.
 6. Tap **Test Connection** on the saved card to verify live HTTPS reachability and authentication latency.
-7. Tap **Use in Chat**, switch to the **Chat** tab, verify the header pill shows your configured model (and that the `DEV MOCK` banner disappears), and send a prompt.
+7. Tap **Use in Chat**, switch to the **Chat** tab, verify the header pill shows your configured model, and send a prompt.
 8. Verify:
    - Assistant tokens stream progressively.
    - Tapping **Stop** mid-stream cancels the underlying HTTP call and labels the partial message `STOPPED`.
