@@ -16,6 +16,7 @@ import com.example.trayi.ai.contracts.ProviderError
 import com.example.trayi.ai.contracts.ProviderProfile
 import com.example.trayi.ai.contracts.ProviderType
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
+import com.example.trayi.ai.providers.ollama.OllamaProvider
 import com.example.trayi.core.security.EndpointValidator
 import com.example.trayi.core.security.VaultCryptoException
 import com.example.trayi.data.local.database.AppSettings
@@ -205,9 +206,28 @@ class TrayiViewModel(
 
                 // Refresh catalog entries from adapters and persist into Room model_catalog;
                 // preserve existing cached Room models for any profile whose live discovery fails offline.
+                // For Ollama (which requires no API key), avoid unsolicited startup network probes that
+                // could hang when the user is away from their LAN; refresh live via Test Connection or Refresh Models.
                 val existingCachedModels = _uiState.value.availableModels
                 val discovered = mutableListOf<ModelInfo>()
                 for (profile in hydratedProfiles) {
+                    if (profile.providerType == ProviderType.OLLAMA) {
+                        val cachedForOllama = existingCachedModels.filter { it.providerProfileId == profile.id }
+                        val configuredId = profile.defaultModelId.trim().ifBlank { OllamaProvider.FALLBACK_MODEL_ID }
+                        val isStaleFallback = cachedForOllama.size == 1 &&
+                            cachedForOllama.first().description.startsWith("Configured default Ollama model.") &&
+                            cachedForOllama.first().id != configuredId
+                        if (cachedForOllama.isNotEmpty() && !isStaleFallback) {
+                            discovered.addAll(cachedForOllama)
+                        } else {
+                            val fallback = OllamaProvider.fallbackModelsFor(profile)
+                            discovered.addAll(fallback)
+                            runCatching {
+                                container.repository.replaceModelsForProfile(profile.id, fallback)
+                            }
+                        }
+                        continue
+                    }
                     val adapter = container.providerRegistry.resolve(profile)
                     adapter.discoverModels(profile).onSuccess { models ->
                         if (models.isNotEmpty()) {

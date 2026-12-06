@@ -13,7 +13,7 @@ Users supply their own API credentials and remain responsible for provider API b
 | Google Gemini | **M4A (Active — Live HTTPS)** | Native REST `POST /models/{model}:streamGenerateContent?alt=sse` & `GET /models`, `x-goog-api-key` header | Official Gemini API; never uses `?key=` URL query params; live model discovery + curated fallback |
 | Anthropic Claude | **M4B (Active — Live HTTPS)** | Native Messages API `POST /v1/messages` (SSE + JSON fallback) & `GET /v1/models` (paginated), `x-api-key` + `anthropic-version: 2023-06-01` | Official Claude API; never combines `x-api-key` with `Authorization: Bearer`; no `anthropic-beta` |
 | OpenRouter | **M4C (Active — Live HTTPS)** | Native `POST /api/v1/chat/completions` (SSE + JSON fallback), `GET /api/v1/models`, `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi` | Exact OpenRouter model IDs, pricing summary, mid-stream SSE error handling, cached-model preservation |
-| Ollama | Planned (M5 — Next) | Ollama `/api/chat` & `/api/tags` (NDJSON stream) | Connects to reachable computer/host; not on-device Android inference |
+| Ollama | **M5 (Active — Native Local / HTTPS Proxy)** | Native `POST /api/chat` (`application/x-ndjson` stream) & `GET /api/tags`, keyless by default (optional `Authorization: Bearer` for HTTPS proxies) | Connects to reachable Ollama server (not on-device Android inference); preserves exact model tags (`model:tag`) |
 | OpenAI (Native) | Future milestone | Official OpenAI API (`Bearer`) | OpenAI endpoints already work via OpenAI-Compatible or OpenRouter |
 
 ## OpenRouter Native Provider (Milestone 4C)
@@ -118,8 +118,24 @@ Users supply their own API credentials and remain responsible for provider API b
 - **Connection testing:** Probes `GET <baseUrl>/models`. If a compatible gateway returns `404` or `405` because `/models` is unimplemented, Trayi reports the HTTPS host as reachable and advises sending a test chat message.
 - **No automatic retries on ambiguous failures:** Network drops, timeouts, or 5xx errors preserve any partial streamed text marked **INCOMPLETE** and surface a manual **Retry** button to prevent accidental duplicate API charges.
 
-## Ollama on Android: Network Topologies (Scheduled for Milestone 5)
+## Ollama Native Provider (Milestone 5)
 
-1. **Same Android device (`127.0.0.1`):** Only works if an Ollama server runs locally on the device (Trayi MVP does not embed on-device inference).
-2. **Computer on Local Wi-Fi / LAN (`http://192.168.1.x:11434`):** Permitted under the explicit `OLLAMA` profile with an unencrypted-LAN warning.
-3. **Remote Server:** Must use HTTPS behind authentication or an encrypted tunnel (WireGuard/Tailscale/reverse proxy). Never expose an unauthenticated Ollama port publicly.
+### Official API Endpoints & Protocol
+- **Default Base URL:** `http://127.0.0.1:11434` (normalizes trailing `/api`, `/api/chat`, `/api/tags`, or `/api/version` without mangling custom reverse-proxy path prefixes such as `https://host.example.com/ollama`).
+- **Streaming Chat Endpoint:** `POST {apiRoot}/api/chat` using Ollama's native `application/x-ndjson` stream (dedicated NDJSON parser—not SSE). Sends `model`, `stream: true`, `messages`, and `options` (`temperature`, `num_predict`) only when configured.
+- **Model Discovery & Connection Test Endpoint:** `GET {apiRoot}/api/tags` — lightweight, read-only check that verifies Ollama reachability with zero generation cost and lists installed local models preserving exact tags (e.g., `llama3.2:latest`, `qwen2.5-coder:7b-instruct-q4_K_M`) alongside parameter size, quantization, format, and disk size metadata.
+- **Authentication:** Local Ollama does **not** require an API key. If you put Ollama behind an authenticated HTTPS reverse proxy (e.g., Nginx, Caddy, Cloudflare Access, Tailscale Serve), you can optionally store a Bearer token in Trayi's Keystore-encrypted vault (`Authorization: Bearer <token>`). Avoid sending Bearer tokens over unencrypted `http://`.
+- **Official Documentation Reference:** [Ollama API Documentation](https://docs.ollama.com/api)
+
+### Android Network Topologies (Why `localhost` Differs on Android)
+Trayi does **not** bundle on-device Android model weights; it connects to an Ollama server running on your computer or another reachable host.
+1. **Android Emulator (`http://10.0.2.2:11434`):** Inside the Android Emulator, `127.0.0.1` / `localhost` refers to the emulator itself—not your host PC. Use `http://10.0.2.2:11434` to reach Ollama running on your development machine (permitted by Trayi's scoped `network_security_config.xml`).
+2. **Physical Android Device via USB (`http://127.0.0.1:11434` + `adb reverse`):** Run `adb reverse tcp:11434 tcp:11434` while connected via USB; Trayi can then connect directly to `http://127.0.0.1:11434` without exposing Ollama on your Wi-Fi LAN.
+3. **Physical Android Device over Wi-Fi / LAN (`http://<host>.local:11434`):** Start Ollama bound to your LAN interface (`OLLAMA_HOST=0.0.0.0:11434` on a trusted private network) and connect via your computer's mDNS `.local` hostname (permitted by `network_security_config.xml`).
+   - **Android Cleartext Limitation for Arbitrary LAN IPs:** Android 9+ blocks cleartext HTTP globally unless listed in `network_security_config.xml`, and Android's XML format does not support CIDR subnets like `192.168.0.0/16`. To preserve global cleartext protection, Trayi only permits cleartext HTTP for `localhost`, `127.0.0.1`, `::1`, `10.0.2.2`, and `*.local`. For arbitrary LAN IP addresses or remote access, use an **HTTPS reverse proxy / Tailscale Serve** (recommended), a `.local` hostname, or `adb reverse`.
+4. **Remote / Tailnet / Reverse Proxy (`https://...` — Recommended):** Terminate TLS in front of Ollama with authentication (e.g., Tailscale Serve, WireGuard + Caddy/Nginx) and configure the `https://` URL plus optional Bearer token in Trayi. **Never expose an unauthenticated Ollama port to the public internet.**
+
+### Startup Behavior, Streaming & Current Limitations (Milestone 5)
+- **Zero Unsolicited Startup Network Probes:** Because Ollama requires no API key, Trayi deliberately does not probe Ollama automatically during app startup (avoiding 20-second hangs when your phone is away from home). Tap **Test Connection** or **Refresh Models** when connected to load installed models via `GET /api/tags`. If refresh fails offline, previously cached Room models remain selectable.
+- **No Fabricated Capabilities or Usage:** `GET /api/tags` does not return verified vision, tool-calling, or context-window limits, so Trayi sets `supportsVision = false`, `supportsToolCalling = false`, and `contextWindowTokens = null`. Token usage is populated only from real `prompt_eval_count` / `eval_count` fields on the final `done: true` NDJSON frame.
+- **Not Yet Implemented:** Pulling/downloading or deleting Ollama models from Trayi (run `ollama pull <model>` on the Ollama host), multimodal image/file attachments (`MessagePart.AttachmentRef` is rejected explicitly), tool/function calling, and on-device Android model execution.

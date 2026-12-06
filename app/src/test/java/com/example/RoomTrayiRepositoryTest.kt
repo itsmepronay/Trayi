@@ -986,4 +986,113 @@ class RoomTrayiRepositoryTest {
         assertTrue(cachedClaude.capabilities.supportsToolCalling)
         assertEquals(200_000, cachedClaude.capabilities.contextWindowTokens)
     }
+
+    @Test
+    fun ollamaProfileVaultIntegration_neverPersistsOptionalProxyKeyInRoomAndPreservesCachedModelsAcrossRestart() = runBlocking {
+        val dbName = "trayi_ollama_security_${UUID.randomUUID()}.db"
+        val vaultDir = File(context.cacheDir, "vault_ollama_${UUID.randomUUID()}").apply { mkdirs() }
+        tempDirs.add(vaultDir)
+
+        val fakeProxyToken = "ollama-proxy-secret-token-9876543210xyz"
+        val vault = EncryptedCredentialVault(
+            cipher = JvmTestAesGcmCipher(),
+            backingStore = FileVaultBackingStore(File(vaultDir, "trayi_ollama_vault.json")),
+        )
+        val credRef = vault.storeKey("vault_key_profile_ollama_blueprint", fakeProxyToken.toCharArray())
+
+        val db1 = openFileBackedDatabase(dbName)
+        val repo1 = RoomTrayiRepository(db1)
+        repo1.initialize()
+
+        repo1.upsertProviderProfile(
+            ProviderProfile(
+                id = "profile_ollama_blueprint",
+                displayName = "Private Ollama Proxy",
+                providerType = ProviderType.OLLAMA,
+                baseUrl = "https://ollama.private-host.example.com",
+                credentialRef = credRef,
+                customHeaders = mapOf(
+                    "Authorization" to "Bearer $fakeProxyToken",
+                    "X-Client-Node" to "pixel-test",
+                ),
+                requiresApiKey = false,
+                defaultModelId = "llama3.2:latest",
+            ),
+        )
+        repo1.replaceModelsForProfile(
+            "profile_ollama_blueprint",
+            listOf(
+                ModelInfo(
+                    id = "llama3.2:latest",
+                    providerProfileId = "profile_ollama_blueprint",
+                    providerType = ProviderType.OLLAMA,
+                    displayName = "llama3.2:latest",
+                    description = "Local Ollama model · 3.2B · Q4_K_M · 2.0 GB",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = null,
+                    ),
+                ),
+                ModelInfo(
+                    id = "qwen2.5-coder:7b-instruct-q4_K_M",
+                    providerProfileId = "profile_ollama_blueprint",
+                    providerType = ProviderType.OLLAMA,
+                    displayName = "qwen2.5-coder:7b-instruct-q4_K_M",
+                    description = "Local Ollama model · 7B · Q4_K_M · 4.5 GB",
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = null,
+                    ),
+                ),
+            ),
+        )
+
+        db1.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+        db1.close()
+        openedDatabases.remove(db1)
+
+        // 1. Inspect raw SQLite rows and raw DB/WAL/SHM bytes for zero proxy-token leakage
+        val dbFile = context.getDatabasePath(dbName)
+        assertTrue(dbFile.exists())
+        SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { rawDb ->
+            rawDb.rawQuery(
+                "SELECT provider_type, credential_key_alias, custom_headers_json FROM provider_profiles WHERE id = ?",
+                arrayOf("profile_ollama_blueprint"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(ProviderType.OLLAMA.name, cursor.getString(0))
+                assertEquals("vault_key_profile_ollama_blueprint", cursor.getString(1))
+                val headersJson = cursor.getString(2)
+                assertTrue(headersJson.contains("X-Client-Node"))
+                assertFalse(headersJson.contains("Authorization", ignoreCase = true))
+                assertFalse(headersJson.contains(fakeProxyToken))
+            }
+        }
+
+        val relatedFiles = listOf(
+            dbFile,
+            File("${dbFile.absolutePath}-wal"),
+            File("${dbFile.absolutePath}-shm"),
+        ).filter { it.exists() }
+        for (file in relatedFiles) {
+            val content = file.readBytes().toString(Charsets.UTF_8)
+            assertFalse("Ollama optional proxy token leaked into ${file.name}", content.contains(fakeProxyToken))
+            assertFalse("Ollama masked preview leaked into ${file.name}", content.contains(credRef.maskedPreview!!))
+        }
+
+        // 2. Reopen database and confirm exact tagged Ollama models persist across restart
+        val db2 = openFileBackedDatabase(dbName)
+        val repo2 = RoomTrayiRepository(db2)
+        repo2.initialize()
+        val cachedOllamaModels = repo2.modelCatalog.first().filter { it.providerProfileId == "profile_ollama_blueprint" }
+        assertEquals(2, cachedOllamaModels.size)
+        assertTrue(cachedOllamaModels.any { it.id == "llama3.2:latest" && !it.capabilities.supportsVision })
+        assertTrue(cachedOllamaModels.any { it.id == "qwen2.5-coder:7b-instruct-q4_K_M" && !it.capabilities.supportsToolCalling })
+    }
 }

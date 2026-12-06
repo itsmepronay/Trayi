@@ -58,20 +58,94 @@ class TrayiDomainAndSecurityTest {
     }
 
     @Test
-    fun endpointValidator_allowsLocalOllamaWithWarning_blocksPublicHttpOllama() {
-        val lanResult = EndpointValidator.validateEndpointUrl(
-            "http://192.168.1.100:11434/",
-            ProviderType.OLLAMA,
+    fun endpointValidator_allowsLocalOllamaWithWarning_blocksPublicHttpAndObfuscatedIps() {
+        // Allowed HTTP for Ollama: loopback, private RFC1918, CGNAT, link-local, mDNS .local, IPv6 loopback/ULA/link-local
+        val allowedLocalHttp = listOf(
+            "http://127.0.0.1:11434" to "http://127.0.0.1:11434",
+            "http://localhost:11434/" to "http://localhost:11434",
+            "http://10.0.2.2:11434" to "http://10.0.2.2:11434",
+            "http://192.168.1.100:11434/" to "http://192.168.1.100:11434",
+            "http://172.16.0.12:11434" to "http://172.16.0.12:11434",
+            "http://100.64.10.5:11434" to "http://100.64.10.5:11434",
+            "http://169.254.12.34:11434" to "http://169.254.12.34:11434",
+            "http://my-mac.local:11434" to "http://my-mac.local:11434",
+            "http://[::1]:11434" to "http://[::1]:11434",
+            "http://[fc00::1]:11434" to "http://[fc00::1]:11434",
+            "http://[fd12:3456::1]:11434" to "http://[fd12:3456::1]:11434",
+            "http://[fe80::1]:11434" to "http://[fe80::1]:11434",
+            "http://[::ffff:192.168.1.5]:11434" to "http://[::ffff:192.168.1.5]:11434",
         )
-        assertTrue(lanResult.isValid)
-        assertEquals("http://192.168.1.100:11434", lanResult.normalizedUrl)
-        assertNotNull(lanResult.securityWarning)
+        for ((input, expectedNormalized) in allowedLocalHttp) {
+            val res = EndpointValidator.validateEndpointUrl(input, ProviderType.OLLAMA)
+            assertTrue("Expected Ollama HTTP URL to be allowed: $input (${res.errorMessage})", res.isValid)
+            assertEquals(expectedNormalized, res.normalizedUrl)
+            assertNotNull("Expected clear local-HTTP warning for $input", res.securityWarning)
+        }
 
-        val publicHttpResult = EndpointValidator.validateEndpointUrl(
-            "http://ollama.public-example.com:11434",
+        // HTTPS allowed for authenticated reverse proxies / tunnels (and no HTTP warning)
+        val httpsProxy = EndpointValidator.validateEndpointUrl(
+            "https://ollama.my-domain.example.com/proxy/",
             ProviderType.OLLAMA,
         )
-        assertFalse(publicHttpResult.isValid)
+        assertTrue(httpsProxy.isValid)
+        assertEquals("https://ollama.my-domain.example.com/proxy", httpsProxy.normalizedUrl)
+        assertNull(httpsProxy.securityWarning)
+
+        // Blocked for Ollama: public HTTP hostnames, public IPv4/IPv6, unspecified, cloud metadata, obfuscated IPv4
+        val blockedOllamaUrls = listOf(
+            "http://ollama.public-example.com:11434",
+            "http://fda.gov:11434",
+            "http://myserver:11434",
+            "http://8.8.8.8:11434",
+            "http://0.0.0.0:11434",
+            "http://169.254.169.254:11434",
+            "https://169.254.169.254/api",
+            "http://0177.0.0.1:11434",
+            "http://0x7f000001:11434",
+            "http://2130706433:11434",
+            "http://127.1:11434",
+            "http://[::]:11434",
+            "http://[2001:4860:4860::8888]:11434",
+            "http://[::ffff:8.8.8.8]:11434",
+            "http://[::ffff:169.254.169.254]:11434",
+            "http://[not-an-ipv6]:11434",
+            "http://user:pass@127.0.0.1:11434",
+        )
+        for (blocked in blockedOllamaUrls) {
+            val res = EndpointValidator.validateEndpointUrl(blocked, ProviderType.OLLAMA)
+            assertFalse("Expected Ollama URL to be rejected: $blocked", res.isValid)
+        }
+
+        // Regression check: public HTTPS domains starting with "fc" or "fd" must NOT be misclassified as IPv6 ULA
+        assertTrue(
+            EndpointValidator.validateEndpointUrl("https://fda.gov/v1", ProviderType.OPENAI_COMPATIBLE).isValid,
+        )
+        assertTrue(
+            EndpointValidator.validateEndpointUrl("https://fc.example.com/v1", ProviderType.OPENAI_COMPATIBLE).isValid,
+        )
+
+        // Redirect validation for Ollama (same-host IPv6 allowed; cross-host, cross-port, HTTPS->HTTP blocked)
+        assertTrue(
+            EndpointValidator.validateRedirectTarget(
+                originalUrl = "http://[::1]:11434/api/tags",
+                locationHeader = "/api/v2/tags",
+                providerType = ProviderType.OLLAMA,
+            ).allowed,
+        )
+        assertFalse(
+            EndpointValidator.validateRedirectTarget(
+                originalUrl = "http://127.0.0.1:11434/api/tags",
+                locationHeader = "http://127.0.0.1:9999/api/tags",
+                providerType = ProviderType.OLLAMA,
+            ).allowed,
+        )
+        assertFalse(
+            EndpointValidator.validateRedirectTarget(
+                originalUrl = "https://ollama.example.com/api/tags",
+                locationHeader = "http://ollama.example.com/api/tags",
+                providerType = ProviderType.OLLAMA,
+            ).allowed,
+        )
     }
 
     @Test
@@ -258,14 +332,14 @@ class TrayiDomainAndSecurityTest {
         val mockProfile = DevelopmentMockProvider.defaultProfile()
         assertTrue(registry.resolve(mockProfile).isDevelopmentMock)
 
-        // Verify default DI container registers Mock, OpenAI-Compatible, native Gemini, native Claude, and native OpenRouter
+        // Verify default DI container registers Mock, OpenAI-Compatible, native Gemini, native Claude, native OpenRouter, and native Ollama
         val container = com.example.trayi.di.TrayiContainer()
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.DEVELOPMENT_MOCK))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI_COMPATIBLE))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.GEMINI))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.ANTHROPIC))
         assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OPENROUTER))
+        assertTrue(container.providerRegistry.isAdapterRegistered(ProviderType.OLLAMA))
         assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OPENAI))
-        assertFalse(container.providerRegistry.isAdapterRegistered(ProviderType.OLLAMA))
     }
 }

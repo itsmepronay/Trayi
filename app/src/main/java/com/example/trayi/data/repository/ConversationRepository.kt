@@ -160,16 +160,16 @@ object DefaultSeedData {
                     content = """
 ### Welcome to Trayi
 
-> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **OpenRouter**, **Anthropic Claude**, **Google Gemini**, or **OpenAI-Compatible (Custom HTTPS)** in **Models** with your own API key to chat over live HTTPS.
+> **Development Mock Mode:** This preview thread uses Trayi's isolated local mock provider. Configure **Ollama** (local/LAN/HTTPS proxy), **OpenRouter**, **Anthropic Claude**, **Google Gemini**, or **OpenAI-Compatible (Custom HTTPS)** in **Models** to chat live.
 
 **What works locally on this device:**
 - Conversations, messages, model catalog, and settings are persisted in local **Room SQLite**.
-- API keys stay exclusively in **Android Keystore AES-256-GCM** encrypted storage—never in SQLite or exports.
+- API keys (and optional Ollama proxy tokens) stay exclusively in **Android Keystore AES-256-GCM** encrypted storage—never in SQLite or exports.
 - Send `/error rate_limit` or tap **Stop** mid-stream to verify recoverable errors and `STOPPED` / `INCOMPLETE` persistence.
 
 ```kotlin
-// Trayi Milestone 4C — OpenRouter + Claude + Gemini + Local Room SQLite + Keystore Vault
-val pillars = listOf("OpenRouter SSE", "Native Claude SSE", "Native Gemini SSE", "Keystore Vault")
+// Trayi Milestone 5 — Native Ollama + OpenRouter + Claude + Gemini + Local Room SQLite
+val pillars = listOf("Ollama NDJSON", "OpenRouter SSE", "Native Claude SSE", "Native Gemini SSE")
 ```
                     """.trimIndent(),
                     modelId = "mock/trayi-fast",

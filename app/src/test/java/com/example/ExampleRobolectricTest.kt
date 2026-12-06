@@ -251,4 +251,60 @@ class ExampleRobolectricTest {
             database.close()
         }
     }
+
+    @Test
+    fun modelsScreen_displaysOllamaCardRefreshButtonAndSanitizedOfflineFailure() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            // Mock HTTP client immediately fails offline so test is deterministic and zero-network
+            val offlineClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { throw java.net.ConnectException("Connection refused to /127.0.0.1:11434") }
+                .build()
+            val container = TrayiContainer(
+                httpClient = offlineClient,
+                repository = RoomTrayiRepository(database),
+            )
+            val viewModel = TrayiViewModel(container)
+            composeTestRule.setContent {
+                TrayiTheme {
+                    TrayiApp(viewModel = viewModel)
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Navigate to Models & Providers
+            composeTestRule.onNodeWithTag("nav_item_models").performClick()
+            composeTestRule.waitForIdle()
+
+            // Wait for Room seeding to emit the built-in Ollama profile
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.providerProfiles.any { it.id == "profile_ollama_blueprint" }
+            }
+            composeTestRule.waitForIdle()
+
+            // Trigger Ollama connection test without any API key (offline local host)
+            viewModel.testProviderConnection("profile_ollama_blueprint")
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                viewModel.uiState.value.connectionTestResults["profile_ollama_blueprint"] != null
+            }
+            composeTestRule.waitForIdle()
+
+            val result = viewModel.uiState.value.connectionTestResults["profile_ollama_blueprint"]!!
+            assertFalse(result.success)
+            assertTrue(result.headline.contains("Ollama", ignoreCase = true))
+
+            // Scroll Models list to the Ollama card and verify LIVE READY actions & offline banner render
+            composeTestRule.onNodeWithTag("models_providers_list")
+                .performScrollToNode(hasTestTag("provider_card_profile_ollama_blueprint"))
+            composeTestRule.onNodeWithTag("provider_card_profile_ollama_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("test_connection_profile_ollama_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("refresh_models_profile_ollama_blueprint").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("connection_result_profile_ollama_blueprint").assertIsDisplayed()
+        } finally {
+            database.close()
+        }
+    }
 }

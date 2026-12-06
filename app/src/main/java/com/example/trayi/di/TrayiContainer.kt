@@ -6,6 +6,7 @@ import com.example.trayi.ai.contracts.InMemoryDevCredentialVault
 import com.example.trayi.ai.providers.anthropic.AnthropicClaudeProvider
 import com.example.trayi.ai.providers.gemini.GeminiProvider
 import com.example.trayi.ai.providers.mock.DevelopmentMockProvider
+import com.example.trayi.ai.providers.ollama.OllamaProvider
 import com.example.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
 import com.example.trayi.ai.providers.openrouter.OpenRouterProvider
 import com.example.trayi.ai.registry.ProviderRegistry
@@ -42,6 +43,10 @@ class TrayiContainer(
                 httpClient = httpClient,
             ),
             OpenRouterProvider(
+                credentialVault = credentialVault,
+                httpClient = httpClient,
+            ),
+            OllamaProvider(
                 credentialVault = credentialVault,
                 httpClient = httpClient,
             ),

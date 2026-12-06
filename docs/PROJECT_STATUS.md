@@ -18,33 +18,35 @@
 - Implemented `AnthropicClaudeProvider` (`POST /v1/messages`, paginated `GET /v1/models`, exclusive `x-api-key` + `anthropic-version: 2023-06-01`, native Anthropic SSE lifecycle parser + JSON fallback, Refresh Models action, and full security/Room/UI tests).
 
 ## Milestone 4C — OpenRouter Integration (Complete)
+- Implemented `OpenRouterProvider` (`POST /api/v1/chat/completions`, `GET /api/v1/models`, read-only `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi`, optional user-configured `HTTP-Referer`, keepalive comment & mid-stream HTTP 200 error handling) plus shared `OpenAiStyleTransportSupport`.
+
+## Milestone 5 — Native Ollama Provider Integration (Complete)
 
 ### Completed Work
-- **Shared OpenAI-Style Transport Support (`OpenAiStyleTransportSupport`):**
-  - Extracted safe reusable request-building (`buildChatCompletionsRequestJson`), attachment validation (`validateNoUnsupportedAttachments`), manual same-host HTTPS redirect handling (`executeWithSafeRedirects`), bounded split-CRLF-safe SSE line & UTF-8 body reading, and active-key redaction helpers shared cleanly by `OpenAiCompatibleProvider` and `OpenRouterProvider`.
-- **Native OpenRouter Adapter (`OpenRouterProvider`):**
-  - Implemented `com.example.trayi.ai.providers.openrouter.OpenRouterProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`.
-  - Connects to official OpenRouter REST endpoints defaulting to `https://openrouter.ai/api/v1`:
-    - `POST /api/v1/chat/completions` (SSE streaming + non-streaming JSON fallback)
-    - `GET /api/v1/models` (live model catalog discovery preserving exact OpenRouter IDs, context lengths, pricing summaries, and explicit `supportsVision` / `supportsToolCalling` flags from `architecture.input_modalities` and `supported_parameters`, bounded at 6 MB / 500 models)
-    - `GET /api/v1/auth/key` (read-only Bearer key verification with zero generation charges)
-  - Authenticates with `Authorization: Bearer <key>`, zeroes `CharArray` credentials immediately after header construction, sends `X-OpenRouter-Title: Trayi` by default, and omits `HTTP-Referer` unless explicitly configured by the user via validated non-secret custom headers.
-  - Ignores OpenRouter SSE keepalive comments (`: OPENROUTER PROCESSING`), supports multiline `data:` records and arbitrary chunk splits, detects HTTP 200 mid-stream SSE errors (`error`, `choices[].error`, `error_type`, `choices[].finish_reason == "error"`), preserves partial text on mid-stream error or premature EOF as `FAILED` (**INCOMPLETE**), and propagates coroutine cancellation promptly to OkHttp `Call.cancel()`.
-  - Normalizes OpenRouter HTTP and stream errors (`400`, `401`, `402` insufficient credits, `403`, `404`, `408`, `429` + `Retry-After`, `502`, `503`, timeouts, network failures) with `sk-or-v1-...` and per-request active-key redaction.
-- **Security, ViewModel & UI Integration:**
-  - Added explicit `sk-or-v1-...` token redaction to `EndpointValidator.redactSecretsInText()`.
-  - Enabled `ProviderType.OPENROUTER.isLiveAdapterReady = true` while keeping `TrayiDatabase` schema at version `1`.
-  - Guarded startup model-catalog refresh in `TrayiViewModel` so empty discovery results never overwrite valid cached Room models.
-  - Added OpenRouter setup guidance, field hints, verified docs link (`https://openrouter.ai/docs/api-reference/overview`), and optional non-secret custom headers (`HTTP-Referer`, `X-OpenRouter-Title`) in `ProviderConfigSheet`.
+- **Native Ollama Adapter (`OllamaProvider`):**
+  - Implemented `com.example.trayi.ai.providers.ollama.OllamaProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`.
+  - Connects to Ollama's native REST API (`https://docs.ollama.com/api`) defaulting to `http://127.0.0.1:11434`:
+    - `POST /api/chat` with dedicated incremental **NDJSON** (`application/x-ndjson`) stream parsing across arbitrary chunk boundaries, CRLF/LF delimiters, blank lines, and EOF without trailing newline (never reusing SSE parsing).
+    - `GET /api/tags` for lightweight, zero-generation-cost reachability checks (`testConnection`) and installed-model discovery (`discoverModels`) preserving exact `model:tag` identifiers and size/quantization/format metadata without fabricating vision, tool-calling, or context-window flags.
+  - Requires **no API key** by default; attaches optional Keystore-encrypted `Authorization: Bearer <token>` only when configured for an authenticated HTTPS reverse proxy, zeroing `CharArray` credentials immediately after header construction.
+  - Handles mid-stream NDJSON `{"error": ...}` frames, premature EOF (preserving partial text as `FAILED` / `INCOMPLETE`), HTTP `400`/`401`/`403`/`404` (missing model vs wrong path)/`408`/`429`/`5xx`, timeouts, offline hosts (`OllamaUnavailable`), and Android cleartext-policy `UnknownServiceException` with actionable setup guidance and secret redaction.
+  - Propagates coroutine cancellation promptly to OkHttp `Call.cancel()` both while awaiting response headers and mid-stream.
+- **Hardened Local-Network Validation & Scoped Android Cleartext Config:**
+  - Upgraded `EndpointValidator` with strict syntactic IPv4/IPv6 literal parsing (`classifyHost`), rejecting octal/hex/integer/shorthand IPv4 obfuscations, `0.0.0.0/8`, `::`, `169.254.169.254` (cloud metadata), and public HTTP for Ollama while fixing a pre-existing `fc`/`fd` hostname prefix misclassification bug (e.g., `fda.gov`).
+  - Added narrowly scoped `app/src/main/res/xml/network_security_config.xml` keeping `<base-config cleartextTrafficPermitted="false" />` globally while permitting cleartext HTTP only for `localhost`, `127.0.0.1`, `::1`, `10.0.2.2`, and `*.local`.
+- **ViewModel, Room & UI Integration:**
+  - Prevented unsolicited startup network probes for `ProviderType.OLLAMA` in `TrayiViewModel` so launching Trayi away from the local network never hangs; live `/api/tags` discovery runs explicitly on **Test Connection** or **Refresh Models**, preserving cached Room models on offline failure.
+  - Kept `TrayiDatabase` at schema version `1` with zero schema changes required.
+  - Updated `ModelsProvidersScreen` with `"Ollama Native"` pill labeling, emulator/device URL guidance, optional reverse-proxy Bearer token labeling (with unencrypted HTTP token warning), validated custom headers support, and official Ollama docs link (`https://docs.ollama.com/`).
 - **Automated Tests:**
-  - Added `OpenRouterProviderTest` covering request construction, auth & attribution headers, protected-header & attachment rejection, URL normalization, `GET /api/v1/models` parsing & bounds, `GET /api/v1/auth/key` connection tests, fragmented SSE + keepalive + multiline `data:` + non-streaming JSON fallback, mid-stream HTTP 200 errors & premature EOF, `Call.cancel()` propagation, HTTP/network error mapping & secret redaction, and safe redirects.
-  - Extended `TrayiDomainAndSecurityTest`, `TrayiIntegrationTest`, `RoomTrayiRepositoryTest` (raw SQLite & `.db`/WAL zero-secret audit + cached OpenRouter model persistence across restart), and `ExampleRobolectricTest` (Compose UI verification for OpenRouter card, missing-key badge, Refresh Models button, and sanitized failure banner).
+  - Added `OllamaProviderTest` (11 test suites covering `/api/chat` payload serialization, URL normalization, 2-byte chunked NDJSON & honest token usage, mid-stream errors & redaction, malformed/EOF/oversized limits, HTTP/cleartext/offline error mapping, header-wait & mid-stream `Call.cancel()`, `/api/tags` discovery & failure cases, `testConnection`, and safe redirects).
+  - Extended `TrayiDomainAndSecurityTest`, `TrayiIntegrationTest`, `RoomTrayiRepositoryTest` (raw SQLite & `.db`/WAL zero-secret audit + cached Ollama model persistence across restart), and `ExampleRobolectricTest` (Compose UI verification for Ollama card, Refresh Models button, and sanitized offline failure banner).
 
 ### Remaining Limitations
-- **Next Provider Milestone:** Local-network **Ollama** (`OllamaProvider`) is scheduled next for **Milestone 5**. Native OpenAI remains a future milestone (OpenAI endpoints already work via OpenAI-Compatible or OpenRouter).
-- **OpenRouter Multimodal, Tools & Routing Controls:** Text-only conversations are supported in Milestone 4C; image/file attachments, tool calling, OpenRouter provider-routing preferences, and collapsible reasoning display remain future enhancements.
-- **On-Device Verification:** Live OpenRouter API streaming, real Android Keystore hardware-backed encryption, and force-stop restart checks must be executed manually in Android Studio on an emulator or physical Android device (no ADB/emulator exists in the cloud build container).
+- **On-Device & Live Server Verification:** Live Ollama streaming on a physical Android device or Android Emulator (`10.0.2.2`, `adb reverse`, `.local`, or HTTPS reverse proxy) and real Android Keystore hardware-backed encryption must be tested manually in Android Studio (no ADB/emulator or Ollama server exists in the cloud build container).
+- **Arbitrary LAN IP Cleartext on Android 9+:** Because Android's `network_security_config.xml` cannot express CIDR ranges like `192.168.0.0/16` without weakening global cleartext protection, connecting to an arbitrary literal LAN IP over unencrypted HTTP is blocked by Android; use an HTTPS reverse proxy/Tailscale Serve, an mDNS `.local` hostname, or `adb reverse`.
+- **Out-of-Scope Ollama Features:** Model pulling/downloading/deleting from Trayi, multimodal attachments, tool calling, on-device Android model inference, and DNS-pinning SSRF resolution remain outside Milestone 5.
 
-## Recommended Next Increment: Milestone 5 — Local-Network Ollama Provider
-1. Implement native `OllamaProvider` (`POST /api/chat` NDJSON streaming, `GET /api/tags` model discovery, explicit LAN/loopback security warnings, optional Bearer/reverse-proxy auth, and strict public-HTTP rejection).
-2. Keep `TrayiDatabase` v1 compatible and extend automated HTTP/NDJSON, security, Room, and Robolectric Compose UI tests.
+## Recommended Next Increment: Milestone 6 — Release Hardening & Polish
+1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 5 live providers (Ollama, OpenRouter, Claude, Gemini, OpenAI-Compatible).
+2. Signed release AAB verification and Google Play pre-launch checklist.

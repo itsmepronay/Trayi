@@ -93,9 +93,36 @@ gradle :app:lintDebug
    - Force-stop and relaunch Trayi to confirm conversation history, cached OpenRouter models, and encrypted key availability survive restart.
    - Open **App Inspection → Database Inspector** (`trayi_local.db`) and confirm `provider_profiles` never stores your raw API key or masked preview.
 
+## 4D. Manual Testing Local Ollama Server (Android Studio)
+
+1. **Install and start Ollama on your computer:**
+   - Install Ollama from `https://ollama.com` and verify the server is running (`ollama serve` if not already running as a background service).
+   - Pull at least one chat model on your computer (Trayi does not download models for you):
+     ```bash
+     ollama pull llama3.2
+     ollama list
+     ```
+2. **Choose the right Ollama Base URL for your test device:**
+   - **Android Emulator:** Inside the emulator, `127.0.0.1` is the emulator itself. Use **`http://10.0.2.2:11434`** to reach Ollama on your host computer.
+   - **Physical Android phone via USB (`adb reverse` — easiest & safest):** Connect the phone over USB and run:
+     ```bash
+     adb reverse tcp:11434 tcp:11434
+     ```
+     Then keep **`http://127.0.0.1:11434`** in Trayi.
+   - **Physical Android phone over trusted Wi-Fi LAN (`.local`):** Start Ollama with `OLLAMA_HOST=0.0.0.0:11434` on a private home network and enter **`http://<your-computer-name>.local:11434`** in Trayi.
+   - **Remote / Shared Network (Recommended):** Expose Ollama behind an authenticated **HTTPS reverse proxy** (e.g., Tailscale Serve or Caddy/Nginx with Bearer auth), enter your **`https://...`** URL, and optionally store your Bearer token in Trayi's **Optional reverse-proxy Bearer token** field.
+3. **Configure & test in Trayi:**
+   - Open the **Models** tab, find **Local Ollama Server** (`LIVE READY`), tap **Configure**, enter the Base URL from step 2, leave the API key blank (unless using an authenticated HTTPS proxy), and tap **Validate & Save Profile**.
+   - Tap **Test Connection** to verify `GET /api/tags` reachability and load your installed Ollama model tags (e.g., `llama3.2:latest`).
+   - Stop Ollama temporarily and tap **Refresh Models** to verify Trayi surfaces an actionable offline message while preserving your previously cached Ollama models.
+   - Restart Ollama, select an installed model, switch to **Chat** (confirming `DEV MOCK` is gone), and send a multi-turn prompt:
+     - Verify progressive NDJSON streaming and real `prompt_eval_count` / `eval_count` token usage on completion.
+     - Tap **Stop** mid-stream to verify OkHttp cancellation marks the partial output `STOPPED`.
+     - Force-stop and relaunch Trayi to confirm conversation history and cached Ollama models persist in Room SQLite without hanging on startup if Ollama is offline.
+
 ## 5. Release Signing Checklist (Milestone 6)
 
 - Never commit `.jks` keystores, `STORE_PASSWORD`, `KEY_PASSWORD`, or `.env` secrets to Git.
 - Provide `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` via CI secrets or local environment variables when building `:app:bundleRelease` or `:app:assembleRelease`.
-- Verify `android:allowBackup="false"` and backup exclusion rules remain intact before Play Console upload.
+- Verify `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, scoped `network_security_config.xml`, and backup exclusion rules remain intact before Play Console upload.
 - Test on a physical Android device across light/dark themes, split-screen, and TalkBack accessibility.

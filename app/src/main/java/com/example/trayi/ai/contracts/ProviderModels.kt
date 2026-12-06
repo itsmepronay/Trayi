@@ -58,11 +58,11 @@ enum class ProviderType(
     ),
     OLLAMA(
         displayName = "Ollama",
-        defaultBaseUrl = "http://192.168.1.100:11434",
+        defaultBaseUrl = "http://127.0.0.1:11434",
         requiresApiKey = false,
         supportsLocalHttp = true,
-        isLiveAdapterReady = false,
-        billingNote = "Connects to an Ollama server on your computer or reachable host (not on-device Android inference).",
+        isLiveAdapterReady = true,
+        billingNote = "Uses native Ollama REST API (/api/chat NDJSON & /api/tags) against an Ollama server on your computer or reachable host (not on-device Android inference). No API key required by default.",
     ),
 }
 

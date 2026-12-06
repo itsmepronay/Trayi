@@ -704,7 +704,9 @@ private fun ModelCatalogCard(
                     CapabilityPill("${ctx / 1000}k ctx")
                 }
                 if (model.isDevelopmentMock) CapabilityPill("Simulated")
-                if (!model.isDevelopmentMock && model.providerType.isLiveAdapterReady) CapabilityPill("Live HTTPS")
+                if (!model.isDevelopmentMock && model.providerType.isLiveAdapterReady) {
+                    CapabilityPill(if (model.providerType == ProviderType.OLLAMA) "Ollama Native" else "Live HTTPS")
+                }
             }
         }
     }
@@ -849,6 +851,9 @@ private fun ProviderConfigSheet(
                         selectedType == ProviderType.OPENROUTER -> Text(
                             "Official OpenRouter API URL: https://openrouter.ai/api/v1. HTTPS required; embedded user:pass@ URLs are blocked.",
                         )
+                        selectedType == ProviderType.OLLAMA -> Text(
+                            "Default: http://127.0.0.1:11434 (use http://10.0.2.2:11434 in Android Emulator, http://<host>.local:11434, adb reverse, or an HTTPS reverse proxy on physical devices). Public HTTP is blocked.",
+                        )
                         else -> Text("HTTPS required for remote hosts (e.g., https://api.openai.com/v1). Embedded user:pass@ URLs are blocked.")
                     }
                 },
@@ -871,6 +876,9 @@ private fun ProviderConfigSheet(
                     }
                     ProviderType.OPENROUTER -> {
                         { Text("Fallback model ID (e.g., openrouter/auto) until you save your key and refresh live models from OpenRouter's GET /api/v1/models.") }
+                    }
+                    ProviderType.OLLAMA -> {
+                        { Text("Fallback model tag (e.g., llama3.2:latest) until you tap Test Connection or Refresh Models to load installed models from GET /api/tags.") }
                     }
                     else -> null
                 },
@@ -914,6 +922,7 @@ private fun ProviderConfigSheet(
                             ProviderType.GEMINI -> "Google AI Studio API key"
                             ProviderType.ANTHROPIC -> "Anthropic Console API key"
                             ProviderType.OPENROUTER -> "OpenRouter API key"
+                            ProviderType.OLLAMA -> "Optional reverse-proxy Bearer token"
                             else -> stringResource(R.string.models_api_key_label)
                         },
                     )
@@ -937,11 +946,21 @@ private fun ProviderConfigSheet(
                     } else {
                         "Encrypted via ${if (isHardwareBackedVault) "Android Keystore AES-256-GCM" else "credential vault"}. Never stored in SQLite, SharedPreferences, or logs."
                     }
+                    val ollamaHttpKeyWarning = if (
+                        selectedType == ProviderType.OLLAMA &&
+                        apiKey.isNotBlank() &&
+                        baseUrl.trim().lowercase().startsWith("http://")
+                    ) {
+                        " Warning: Avoid sending Bearer tokens over unencrypted http://; prefer an HTTPS reverse proxy."
+                    } else {
+                        ""
+                    }
                     Text(
                         when (selectedType) {
                             ProviderType.GEMINI -> "Sent only via x-goog-api-key header (never in URLs). $baseNote"
                             ProviderType.ANTHROPIC -> "Sent only via x-api-key header with anthropic-version: 2023-06-01. $baseNote"
                             ProviderType.OPENROUTER -> "Sent only via Authorization: Bearer header. Trayi sends X-OpenRouter-Title: Trayi; optional HTTP-Referer can be configured below. $baseNote"
+                            ProviderType.OLLAMA -> "Not needed for standard local Ollama. Only set if your HTTPS reverse proxy requires Authorization: Bearer.$ollamaHttpKeyWarning $baseNote"
                             else -> baseNote
                         },
                     )
@@ -1061,7 +1080,10 @@ private fun ProviderConfigSheet(
                 }
             }
 
-            if (selectedType == ProviderType.OPENAI_COMPATIBLE || selectedType == ProviderType.OPENROUTER) {
+            if (selectedType == ProviderType.OPENAI_COMPATIBLE ||
+                selectedType == ProviderType.OPENROUTER ||
+                selectedType == ProviderType.OLLAMA
+            ) {
                 OutlinedTextField(
                     value = customHeadersText,
                     onValueChange = { customHeadersText = it; formError = null },
@@ -1074,6 +1096,8 @@ private fun ProviderConfigSheet(
                             Text(liveHeadersValidation.exceptionOrNull()?.message ?: "Invalid custom headers.")
                         } else if (selectedType == ProviderType.OPENROUTER) {
                             Text("Optional non-secret headers such as HTTP-Referer or a custom X-OpenRouter-Title. Auth, token, key, cookie, and protected transport headers are blocked.")
+                        } else if (selectedType == ProviderType.OLLAMA) {
+                            Text("Optional non-secret headers for reverse proxies (never for secrets). Auth, token, key, cookie, and protected transport headers are blocked.")
                         } else {
                             Text("Non-secret headers only. Auth, token, key, cookie, and protected transport headers are blocked from plaintext storage.")
                         }
@@ -1088,24 +1112,40 @@ private fun ProviderConfigSheet(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ollama_setup_guidance"),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.models_ollama_local_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.models_ollama_local_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    uriHandler.openUri("https://docs.ollama.com/")
+                                }
+                            },
+                            modifier = Modifier.testTag("ollama_docs_link_button"),
+                        ) {
+                            Text("Open Ollama API Docs (docs.ollama.com)")
+                        }
                     }
                 }
             }

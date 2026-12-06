@@ -759,4 +759,134 @@ class TrayiIntegrationTest {
         advanceUntilIdle()
         assertFalse(exported.contains(fakeOpenRouterKey))
     }
+
+    @Test
+    fun ollamaEndToEnd_zeroStartupProbeTestConnectionDiscoverPreserveCacheStreamAndExportSecretFree() = runTest {
+        var tagsRequests = 0
+        var offline = false
+        val mockHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                // Local Ollama must not require an Authorization header
+                assertEquals(null, req.header("Authorization"))
+                when {
+                    req.url.encodedPath.endsWith("/api/tags") -> {
+                        tagsRequests++
+                        if (offline) {
+                            throw java.net.ConnectException("Failed to connect to /10.0.2.2:11434")
+                        }
+                        val tagsBody = """
+                            {
+                              "models": [
+                                {
+                                  "name": "llama3.2:latest",
+                                  "size": 2147483648,
+                                  "details": {"format": "gguf", "family": "llama", "parameter_size": "3.2B", "quantization_level": "Q4_K_M"}
+                                },
+                                {
+                                  "name": "qwen2.5-coder:7b",
+                                  "size": 4831838208,
+                                  "details": {"format": "gguf", "family": "qwen2", "parameter_size": "7B", "quantization_level": "Q4_K_M"}
+                                }
+                              ]
+                            }
+                        """.trimIndent()
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "application/json")
+                            .body(tagsBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.url.encodedPath.endsWith("/api/chat") -> {
+                        val ndjsonBody = buildString {
+                            append("{\"model\":\"qwen2.5-coder:7b\",\"message\":{\"role\":\"assistant\",\"content\":\"Ollama \"},\"done\":false}\n")
+                            append("{\"model\":\"qwen2.5-coder:7b\",\"message\":{\"role\":\"assistant\",\"content\":\"NDJSON live!\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":11,\"eval_count\":4}\n")
+                        }
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "application/x-ndjson")
+                            .body(ndjsonBody.toResponseBody("application/x-ndjson".toMediaType()))
+                            .build()
+                    }
+                    else -> throw AssertionError("Unexpected Ollama path: ${req.url}")
+                }
+            }
+            .build()
+
+        val vault = InMemoryDevCredentialVault()
+        val container = TrayiContainer(
+            credentialVault = vault,
+            httpClient = mockHttpClient,
+            providerRegistry = ProviderRegistry(
+                listOf(
+                    DevelopmentMockProvider(0L),
+                    com.example.trayi.ai.providers.ollama.OllamaProvider(vault, mockHttpClient, testDispatcher),
+                ),
+            ),
+        )
+        val viewModel = TrayiViewModel(container)
+        advanceUntilIdle()
+
+        // 1. Startup must NOT send unsolicited network probes to Ollama (avoids hangs away from LAN)
+        assertEquals(0, tagsRequests)
+
+        // 2. Configure local Ollama without any API key
+        val formErr = viewModel.saveProviderProfile(
+            existingId = "profile_ollama_blueprint",
+            displayName = "Host Ollama",
+            providerType = ProviderType.OLLAMA,
+            baseUrl = "http://10.0.2.2:11434",
+            defaultModelId = "llama3.2:latest",
+            rawApiKey = "",
+            requiresApiKey = false,
+            customHeadersText = "",
+        )
+        assertEquals(null, formErr)
+        advanceUntilIdle()
+        assertEquals(0, tagsRequests)
+
+        // 3. Explicit Test Connection reaches /api/tags and discovers exact tagged models
+        viewModel.testProviderConnection("profile_ollama_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.connectionTestResults["profile_ollama_blueprint"]?.success == true)
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "qwen2.5-coder:7b" })
+        assertTrue(tagsRequests >= 1)
+
+        // 4. Going offline during Refresh Models preserves previously cached Ollama models
+        offline = true
+        viewModel.refreshProviderModels("profile_ollama_blueprint")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.availableModels.any { it.id == "qwen2.5-coder:7b" })
+        assertTrue(viewModel.uiState.value.snackbarMessage.orEmpty().contains("cached", ignoreCase = true))
+
+        // 5. Live NDJSON chat stream completes with real prompt/eval token counts
+        offline = false
+        viewModel.startNewConversation()
+        advanceUntilIdle()
+        viewModel.selectModel("profile_ollama_blueprint", "qwen2.5-coder:7b")
+        viewModel.onComposerTextChanged("Hello local Ollama")
+        viewModel.sendMessage()
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, conv.messages.size)
+        assertEquals(MessageStatus.COMPLETED, conv.messages[1].status)
+        assertEquals("Ollama NDJSON live!", conv.messages[1].content)
+        assertFalse(conv.messages[1].isMockResponse)
+        assertEquals(15, conv.messages[1].usage?.totalTokens)
+
+        var exported = ""
+        viewModel.exportConversationsSecretFreeJson { exported = it }
+        advanceUntilIdle()
+        assertTrue(exported.contains("Ollama NDJSON live!"))
+        assertTrue(exported.contains("\"containsSecrets\": false"))
+    }
 }
