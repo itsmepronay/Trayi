@@ -535,6 +535,26 @@ class TrayiViewModel(
                         },
                     )
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Throwable) {
+                val safeMsg = EndpointValidator.redactSecretsInText(
+                    throwable.message ?: "Unable to process '${source.displayName}'.",
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        stagedAttachments = state.stagedAttachments.map { item ->
+                            if (item.id == attachmentId) {
+                                item.copy(
+                                    state = AttachmentProcessingState.FAILED,
+                                    errorMessage = safeMsg,
+                                )
+                            } else {
+                                item
+                            }
+                        },
+                    )
+                }
             } finally {
                 attachmentJobs.remove(attachmentId)
             }
@@ -800,123 +820,130 @@ class TrayiViewModel(
 
         activeGenerationJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val baseConversation = currentState.activeConversation ?: container.repository.createConversation(
-                providerProfileId = profile.id,
-                modelId = model.id,
-                title = generateLocalTitle(titleSeed),
-            )
-
-            val updatedTitle = if (baseConversation.title == "New conversation" || baseConversation.messages.isEmpty()) {
-                generateLocalTitle(titleSeed)
-            } else {
-                baseConversation.title
-            }
-
-            val userMessage = if (isRetry) {
-                null
-            } else {
-                val promotedRefs = if (stagedForSend.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        stagedForSend.map { att ->
-                            val promoted = container.attachmentCoordinator.storageManager.promoteToConversation(
-                                conversationId = baseConversation.id,
-                                managedFilePath = att.managedFilePath,
-                                previewFilePath = att.previewFilePath,
-                                derivedImagePaths = att.derivedImagePaths,
-                            )
-                            val compat = AttachmentCapabilityResolver.assessStagedAttachmentForModel(
-                                attachment = att,
-                                providerType = profile.providerType,
-                                model = model,
-                                limits = container.attachmentCoordinator.limits,
-                            )
-                            MessagePart.AttachmentRef(
-                                id = att.id,
-                                fileName = att.fileName,
-                                mimeType = att.mimeType,
-                                sizeBytes = att.sizeBytes,
-                                category = att.category.name,
-                                managedFilePath = promoted.managedFilePath,
-                                previewFilePath = promoted.previewFilePath,
-                                extractedText = att.extractedText,
-                                derivedImagePaths = promoted.derivedImagePaths,
-                                isTruncated = att.isTruncated,
-                                truncationNote = att.truncationNote,
-                                pageCount = att.pageCount,
-                                durationMs = att.durationMs,
-                                deliverySummary = compat.statusLabel,
-                                isManagedFileAvailable = promoted.managedFilePath != null || !att.extractedText.isNullOrBlank(),
-                            )
-                        }
-                    }
-                } else {
-                    emptyList()
-                }
-
-                val messageParts = buildList<MessagePart> {
-                    if (prompt.isNotBlank()) {
-                        add(MessagePart.Text(prompt))
-                    }
-                    addAll(promotedRefs)
-                }
-
-                ChatMessage(
-                    id = "msg_u_${UUID.randomUUID()}",
-                    conversationId = baseConversation.id,
-                    role = MessageRole.USER,
-                    content = prompt,
-                    parts = messageParts,
-                    status = MessageStatus.COMPLETED,
-                    createdAtEpochMs = now,
-                )
-            }
-
-            val historyForProvider = if (isRetry) {
-                baseConversation.messages.dropLastWhile {
-                    it.role == MessageRole.ASSISTANT && it.status != MessageStatus.COMPLETED
-                }
-            } else {
-                baseConversation.messages + listOfNotNull(userMessage)
-            }
-
-            val assistantMessageId = "msg_a_${UUID.randomUUID()}"
-            val streamingPlaceholder = ChatMessage(
-                id = assistantMessageId,
-                conversationId = baseConversation.id,
-                role = MessageRole.ASSISTANT,
-                content = "",
-                modelId = model.id,
-                providerName = profile.displayName,
-                isMockResponse = profile.isDevelopmentMock,
-                status = MessageStatus.STREAMING,
-                createdAtEpochMs = now + 1L,
-            )
-
-            val targetConversation = baseConversation.copy(
-                title = updatedTitle,
-                activeProviderProfileId = profile.id,
-                activeModelId = model.id,
-                updatedAtEpochMs = now,
-            )
-
-            container.repository.startStreamingTurn(
-                conversation = targetConversation,
-                userMessage = userMessage,
-                assistantPlaceholder = streamingPlaceholder,
-                isRetry = isRetry,
-            )
-
-            if (activeGenerationToken == myToken) {
-                _uiState.update { it.copy(activeConversationId = targetConversation.id) }
-            }
-
-            val adapter = container.providerRegistry.resolve(profile)
             val buffer = StringBuilder()
-            var lastCheckpointTimeMs = now
-            var lastCheckpointLength = 0
+            var persistedConversationId: String? = null
+            var persistedAssistantMessageId: String? = null
+            var streamingPlaceholder: ChatMessage? = null
 
             try {
-                var finalUsage = streamingPlaceholder.usage
+                val baseConversation = currentState.activeConversation ?: container.repository.createConversation(
+                    providerProfileId = profile.id,
+                    modelId = model.id,
+                    title = generateLocalTitle(titleSeed),
+                )
+
+                val updatedTitle = if (baseConversation.title == "New conversation" || baseConversation.messages.isEmpty()) {
+                    generateLocalTitle(titleSeed)
+                } else {
+                    baseConversation.title
+                }
+
+                val userMessage = if (isRetry) {
+                    null
+                } else {
+                    val promotedRefs = if (stagedForSend.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            stagedForSend.map { att ->
+                                val promoted = container.attachmentCoordinator.storageManager.promoteToConversation(
+                                    conversationId = baseConversation.id,
+                                    managedFilePath = att.managedFilePath,
+                                    previewFilePath = att.previewFilePath,
+                                    derivedImagePaths = att.derivedImagePaths,
+                                )
+                                val compat = AttachmentCapabilityResolver.assessStagedAttachmentForModel(
+                                    attachment = att,
+                                    providerType = profile.providerType,
+                                    model = model,
+                                    limits = container.attachmentCoordinator.limits,
+                                )
+                                MessagePart.AttachmentRef(
+                                    id = att.id,
+                                    fileName = att.fileName,
+                                    mimeType = att.mimeType,
+                                    sizeBytes = att.sizeBytes,
+                                    category = att.category.name,
+                                    managedFilePath = promoted.managedFilePath,
+                                    previewFilePath = promoted.previewFilePath,
+                                    extractedText = att.extractedText,
+                                    derivedImagePaths = promoted.derivedImagePaths,
+                                    isTruncated = att.isTruncated,
+                                    truncationNote = att.truncationNote,
+                                    pageCount = att.pageCount,
+                                    durationMs = att.durationMs,
+                                    deliverySummary = compat.statusLabel,
+                                    isManagedFileAvailable = promoted.managedFilePath != null || !att.extractedText.isNullOrBlank(),
+                                )
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                    val messageParts = buildList<MessagePart> {
+                        if (prompt.isNotBlank()) {
+                            add(MessagePart.Text(prompt))
+                        }
+                        addAll(promotedRefs)
+                    }
+
+                    ChatMessage(
+                        id = "msg_u_${UUID.randomUUID()}",
+                        conversationId = baseConversation.id,
+                        role = MessageRole.USER,
+                        content = prompt,
+                        parts = messageParts,
+                        status = MessageStatus.COMPLETED,
+                        createdAtEpochMs = now,
+                    )
+                }
+
+                val historyForProvider = if (isRetry) {
+                    baseConversation.messages.dropLastWhile {
+                        it.role == MessageRole.ASSISTANT && it.status != MessageStatus.COMPLETED
+                    }
+                } else {
+                    baseConversation.messages + listOfNotNull(userMessage)
+                }
+
+                val assistantMessageId = "msg_a_${UUID.randomUUID()}"
+                val placeholder = ChatMessage(
+                    id = assistantMessageId,
+                    conversationId = baseConversation.id,
+                    role = MessageRole.ASSISTANT,
+                    content = "",
+                    modelId = model.id,
+                    providerName = profile.displayName,
+                    isMockResponse = profile.isDevelopmentMock,
+                    status = MessageStatus.STREAMING,
+                    createdAtEpochMs = now + 1L,
+                )
+
+                val targetConversation = baseConversation.copy(
+                    title = updatedTitle,
+                    activeProviderProfileId = profile.id,
+                    activeModelId = model.id,
+                    updatedAtEpochMs = now,
+                )
+
+                container.repository.startStreamingTurn(
+                    conversation = targetConversation,
+                    userMessage = userMessage,
+                    assistantPlaceholder = placeholder,
+                    isRetry = isRetry,
+                )
+                persistedConversationId = targetConversation.id
+                persistedAssistantMessageId = assistantMessageId
+                streamingPlaceholder = placeholder
+
+                if (activeGenerationToken == myToken) {
+                    _uiState.update { it.copy(activeConversationId = targetConversation.id) }
+                }
+
+                val adapter = container.providerRegistry.resolve(profile)
+                var lastCheckpointTimeMs = now
+                var lastCheckpointLength = 0
+                var finalUsage = placeholder.usage
+
                 adapter.streamChat(
                     profile = profile,
                     model = model,
@@ -933,7 +960,9 @@ class TrayiViewModel(
                         finalUsage = chunk.usage
                     }
                     val partial = buffer.toString()
-                    if (_uiState.value.activeConversationId == targetConversation.id) {
+                    // Transition from Submitting to Streaming only once visible text arrives
+                    // so empty metadata/keepalive frames do not trigger overlapping indicators.
+                    if (partial.isNotBlank() && _uiState.value.activeConversationId == targetConversation.id) {
                         _uiState.update {
                             it.copy(generationState = GenerationState.Streaming(assistantMessageId, partial))
                         }
@@ -951,7 +980,7 @@ class TrayiViewModel(
                         lastCheckpointLength = partial.length
                         container.repository.updateAssistantMessage(
                             conversationId = targetConversation.id,
-                            message = streamingPlaceholder.copy(
+                            message = placeholder.copy(
                                 content = partial,
                                 status = MessageStatus.STREAMING,
                                 usage = finalUsage,
@@ -971,7 +1000,7 @@ class TrayiViewModel(
                 // Mark COMPLETED only after the entire stream finishes cleanly
                 container.repository.updateAssistantMessage(
                     conversationId = targetConversation.id,
-                    message = streamingPlaceholder.copy(
+                    message = placeholder.copy(
                         content = finalText,
                         status = MessageStatus.COMPLETED,
                         usage = finalUsage,
@@ -984,28 +1013,42 @@ class TrayiViewModel(
                 }
             } catch (_: CancellationException) {
                 val partial = buffer.toString()
-                withContext(NonCancellable) {
-                    if (partial.isBlank()) {
-                        container.repository.removeMessage(targetConversation.id, assistantMessageId)
-                    } else {
-                        // Never mark cancelled partial output as COMPLETED
-                        container.repository.updateAssistantMessage(
-                            conversationId = targetConversation.id,
-                            message = streamingPlaceholder.copy(
-                                content = partial,
-                                status = MessageStatus.CANCELLED,
-                                usage = null,
-                                error = null,
-                            ),
-                            updatedAtEpochMs = System.currentTimeMillis(),
-                        )
+                val convId = persistedConversationId
+                val msgId = persistedAssistantMessageId
+                val placeholder = streamingPlaceholder
+                if (convId != null && msgId != null && placeholder != null) {
+                    withContext(NonCancellable) {
+                        if (partial.isBlank()) {
+                            container.repository.removeMessage(convId, msgId)
+                        } else {
+                            // Never mark cancelled partial output as COMPLETED
+                            container.repository.updateAssistantMessage(
+                                conversationId = convId,
+                                message = placeholder.copy(
+                                    content = partial,
+                                    status = MessageStatus.CANCELLED,
+                                    usage = null,
+                                    error = null,
+                                ),
+                                updatedAtEpochMs = System.currentTimeMillis(),
+                            )
+                        }
                     }
                 }
-                if (activeGenerationToken == myToken &&
-                    _uiState.value.activeConversationId == targetConversation.id
-                ) {
+                val stillOnTargetConversation = if (convId != null) {
+                    _uiState.value.activeConversationId == convId
+                } else {
+                    _uiState.value.activeConversationId == currentState.activeConversationId &&
+                        _uiState.value.generationState !is GenerationState.Idle
+                }
+                if (activeGenerationToken == myToken && stillOnTargetConversation) {
                     _uiState.update {
-                        it.copy(generationState = GenerationState.Cancelled(assistantMessageId, partial))
+                        it.copy(
+                            generationState = GenerationState.Cancelled(
+                                messageId = msgId.orEmpty(),
+                                partialText = partial,
+                            ),
+                        )
                     }
                 }
             } catch (throwable: Throwable) {
@@ -1019,27 +1062,47 @@ class TrayiViewModel(
                     )
                 }
                 val partial = buffer.toString()
-                if (partial.isBlank()) {
-                    container.repository.removeMessage(targetConversation.id, assistantMessageId)
-                } else {
-                    // Preserve useful partial output on stream failure, explicitly marked FAILED (INCOMPLETE)
-                    container.repository.updateAssistantMessage(
-                        conversationId = targetConversation.id,
-                        message = streamingPlaceholder.copy(
-                            content = partial,
-                            status = MessageStatus.FAILED,
-                            usage = null,
-                            error = providerError,
-                        ),
-                        updatedAtEpochMs = System.currentTimeMillis(),
-                    )
+                val convId = persistedConversationId
+                val msgId = persistedAssistantMessageId
+                val placeholder = streamingPlaceholder
+                if (convId != null && msgId != null && placeholder != null) {
+                    if (partial.isBlank()) {
+                        container.repository.removeMessage(convId, msgId)
+                    } else {
+                        // Preserve useful partial output on stream failure, explicitly marked FAILED (INCOMPLETE)
+                        container.repository.updateAssistantMessage(
+                            conversationId = convId,
+                            message = placeholder.copy(
+                                content = partial,
+                                status = MessageStatus.FAILED,
+                                usage = null,
+                                error = providerError,
+                            ),
+                            updatedAtEpochMs = System.currentTimeMillis(),
+                        )
+                    }
                 }
-                if (_uiState.value.activeConversationId == targetConversation.id) {
+                val stillOnTargetConversation = if (convId != null) {
+                    _uiState.value.activeConversationId == convId
+                } else {
+                    _uiState.value.activeConversationId == currentState.activeConversationId
+                }
+                if (stillOnTargetConversation) {
                     _uiState.update {
                         it.copy(
+                            composerText = if (msgId == null && overridePrompt == null && it.composerText.isBlank()) {
+                                prompt
+                            } else {
+                                it.composerText
+                            },
+                            stagedAttachments = if (msgId == null && !isRetry && it.stagedAttachments.isEmpty()) {
+                                stagedForSend
+                            } else {
+                                it.stagedAttachments
+                            },
                             generationState = GenerationState.Failed(
                                 error = providerError,
-                                retryablePrompt = if (providerError.isRetryable) prompt else null,
+                                retryablePrompt = if (providerError.isRetryable && msgId != null) prompt else null,
                             ),
                         )
                     }

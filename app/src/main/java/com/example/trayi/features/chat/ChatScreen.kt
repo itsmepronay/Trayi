@@ -245,18 +245,30 @@ fun ChatScreen(
         }
 
         // Streaming / Cancelled Status Strip
+        // Avoid showing a second "Preparing request…" (or premature "Streaming response…")
+        // at the bottom while the active blank assistant row already displays the inline
+        // preparation indicator in the transcript.
+        val hasInlineAssistantPreparing = messages.any {
+            it.role == MessageRole.ASSISTANT &&
+                it.status == MessageStatus.STREAMING &&
+                it.content.isBlank()
+        }
         when (uiState.generationState) {
             is GenerationState.Submitting -> {
-                GenerationStatusStrip(
-                    label = stringResource(R.string.chat_state_submitting),
-                    showSpinner = true,
-                )
+                if (!hasInlineAssistantPreparing) {
+                    GenerationStatusStrip(
+                        label = stringResource(R.string.chat_state_submitting),
+                        showSpinner = true,
+                    )
+                }
             }
             is GenerationState.Streaming -> {
-                GenerationStatusStrip(
-                    label = stringResource(R.string.chat_state_streaming),
-                    showSpinner = true,
-                )
+                if (!hasInlineAssistantPreparing) {
+                    GenerationStatusStrip(
+                        label = stringResource(R.string.chat_state_streaming),
+                        showSpinner = true,
+                    )
+                }
             }
             is GenerationState.Cancelled -> {
                 GenerationStatusStrip(
@@ -596,6 +608,7 @@ private fun MessageRow(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("assistant_preparing_indicator"),
                 ) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
@@ -717,7 +730,8 @@ private fun GenerationStatusStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 4.dp),
+            .padding(horizontal = 18.dp, vertical = 4.dp)
+            .testTag("generation_status_strip"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

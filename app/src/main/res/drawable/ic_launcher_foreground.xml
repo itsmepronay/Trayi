@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+        Centered inside Android's 108dp adaptive-icon canvas:
+        The lotus petals, outer teal leaves, halo arc, and ripples sit within the 66dp safe zone
+        while the feathered outer glow extends gently to 70dp inside the 72dp visible mask.
+    -->
     <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/trayi_icon_fg_1796507587358"
+        android:width="70dp"
+        android:height="70dp"
+        android:drawable="@drawable/ic_launcher_lotus_art"
         android:gravity="center" />
 </layer-list>
