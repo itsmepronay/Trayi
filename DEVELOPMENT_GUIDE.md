@@ -7,12 +7,12 @@ This guide covers building, testing, and extending **Trayi** (`com.onlinesimplet
 ## 1. Environment & Project Setup
 
 - **Android Studio:** Panda / Meerkat / Narwhal or newer with **AGP 9.x** support (`agp = "9.5.3"`, `kotlin = "2.4.21"`).
-- **JDK:** JDK 17 or JDK 21 (project bytecode target is Java 11).
+- **JDK:** **JDK 25** (configured in `gradle/gradle-daemon-jvm.properties`; project bytecode target is Java 11).
 - **Android SDK:** `compileSdk = 36` (minor API 1), `targetSdk = 36`, `minSdk = 24`.
-- **Gradle Sync:** Open `C:/Users/Pronay/AndroidStudioProjects/Trayi` (root containing `settings.gradle.kts`) and allow Gradle sync to download dependencies.
+- **Gradle Sync:** Open `<repository-root>` (the root folder containing `settings.gradle.kts`) in Android Studio and allow Gradle sync to download dependencies.
 
 ### Standard CLI Commands
-Use the Gradle wrapper (`./gradlew` on macOS/Linux, `gradlew.bat` on Windows PowerShell/cmd):
+The repository currently commits the POSIX Gradle wrapper (`./gradlew`). Run `./gradlew` on Linux, macOS, WSL, or Git Bash, or run tasks from Android Studio on Windows (`gradlew.bat` is not committed):
 
 ```bash
 # Run all unit, MockWebServer, Room migration, and Robolectric Compose UI tests

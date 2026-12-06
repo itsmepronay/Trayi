@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a crash, UI defect, persistence issue, or unexpected app behavior in Trayi
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security Reminder:** Never paste real API keys, bearer tokens, private conversation exports, keystore files, or personal account credentials into public issues. If you found a security vulnerability, please check [SECURITY.md](../../SECURITY.md) first.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Chat / Streaming UI
+        - Attachments / File Processing
+        - Models & Provider Profiles
+        - Local Persistence / Room Database
+        - Credential Vault / Security Validation
+        - Settings / Developer Mode
+        - Navigation / Accessibility / Theming
+        - Build / Tests
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: App version or commit hash, Android version, and device or emulator model.
+      placeholder: |
+        - Commit / Version: e.g. main / 1.0
+        - Device: e.g. Pixel 8 (API 35) or Emulator API 36
+        - Developer Mode: OFF / ON
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Trayi and navigate to...
+        2. Configure...
+        3. Tap...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Error Text or Test Output (Optional)
+      description: Paste any sanitized error banner or Gradle test failure. Double-check that all API keys, tokens, and private URLs are removed.
+      render: text

@@ -24,7 +24,7 @@
 
 ### Completed Work
 - **Native Ollama Adapter (`OllamaProvider`):**
-  - Implemented `com.example.trayi.ai.providers.ollama.OllamaProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`.
+  - Implemented `com.onlinesimpletools.trayi.ai.providers.ollama.OllamaProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry` (migrated to `com.onlinesimpletools` in commit `6799690`).
   - Connects to Ollama's native REST API (`https://docs.ollama.com/api`) defaulting to `http://127.0.0.1:11434`:
     - `POST /api/chat` with dedicated incremental **NDJSON** (`application/x-ndjson`) stream parsing across arbitrary chunk boundaries, CRLF/LF delimiters, blank lines, and EOF without trailing newline (never reusing SSE parsing).
     - `GET /api/tags` for lightweight, zero-generation-cost reachability checks (`testConnection`) and installed-model discovery (`discoverModels`) preserving exact `model:tag` identifiers and size/quantization/format metadata without fabricating vision, tool-calling, or context-window flags.
@@ -36,7 +36,7 @@
   - Added narrowly scoped `app/src/main/res/xml/network_security_config.xml` keeping `<base-config cleartextTrafficPermitted="false" />` globally while permitting cleartext HTTP only for `localhost`, `127.0.0.1`, `::1`, `10.0.2.2`, and `*.local`.
 - **ViewModel, Room & UI Integration:**
   - Prevented unsolicited startup network probes for `ProviderType.OLLAMA` in `TrayiViewModel` so launching Trayi away from the local network never hangs; live `/api/tags` discovery runs explicitly on **Test Connection** or **Refresh Models**, preserving cached Room models on offline failure.
-  - Kept `TrayiDatabase` at schema version `1` with zero schema changes required.
+  - Kept `TrayiDatabase` at schema version `1` during Milestone 5 (upgraded to `v2` via `MIGRATION_1_2` in the subsequent multi-format attachment update).
   - Updated `ModelsProvidersScreen` with `"Ollama Native"` pill labeling, emulator/device URL guidance, optional reverse-proxy Bearer token labeling (with unencrypted HTTP token warning), validated custom headers support, and official Ollama docs link (`https://docs.ollama.com/`).
 - **Automated Tests:**
   - Added `OllamaProviderTest` (11 test suites covering `/api/chat` payload serialization, URL normalization, 2-byte chunked NDJSON & honest token usage, mid-stream errors & redaction, malformed/EOF/oversized limits, HTTP/cleartext/offline error mapping, header-wait & mid-stream `Call.cancel()`, `/api/tags` discovery & failure cases, `testConnection`, and safe redirects).
@@ -51,14 +51,14 @@
 
 ### Completed Work
 - **Native OpenAI Adapter (`OpenAiProvider`):**
-  - Implemented `com.example.trayi.ai.providers.openai.OpenAiProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`, setting `ProviderType.OPENAI.isLiveAdapterReady = true`.
+  - Implemented `com.onlinesimpletools.trayi.ai.providers.openai.OpenAiProvider` behind `ChatProvider` and registered it in `TrayiContainer` / `ProviderRegistry`, setting `ProviderType.OPENAI.isLiveAdapterReady = true`.
   - Connects directly to OpenAI's official Chat Completions API (`POST https://api.openai.com/v1/chat/completions`) and Models API (`GET https://api.openai.com/v1/models`), normalizing base URLs cleanly without duplicating `/v1`, `/chat/completions`, or `/models`.
   - Reuses `OpenAiStyleTransportSupport` (extending `buildChatCompletionsRequestJson` with backward-compatible defaults for `includeStreamUsage`, `useMaxCompletionTokens`, `includeTemperature`, and `systemRole`) so `OpenAiCompatibleProvider` remains conservative and unchanged for third-party servers.
   - Retrieves API credentials exclusively via `EncryptedCredentialVault` (`Authorization: Bearer`, zeroing `CharArray` buffers immediately after header construction) and supports optional non-secret `OpenAI-Organization` and `OpenAI-Project` headers.
   - Filters clearly non-chat models during `GET /v1/models` discovery (embeddings, image/video, audio/speech, realtime, moderation, legacy completions) without brittle allowlists, preserves fine-tuned `ft:` chat models, sorts newest-first, merges the configured default, and preserves cached Room models on refresh failure without fabricating vision/tool/context-window flags.
   - Streams with `stream_options: {"include_usage": true}` to capture OpenAI's trailing usage-only SSE chunk (`choices: []`) without ever fabricating token counts, adapts reasoning-model parameters (`max_completion_tokens`, omitting unsupported `temperature`, `"developer"` role for `o1`/`o3`/`o4`/`gpt-5` reasoning models and `"user"` for `o1-mini`/`o1-preview`), handles SSE `refusal` fallback, non-streaming JSON fallback, mid-stream HTTP 200 errors, premature EOF (`INCOMPLETE`), unsupported attachment rejection, prompt `Call.cancel()` cancellation, safe same-host redirects, and active-key + pattern secret redaction.
 - **Seed Profiles, Room & Models UI:**
-  - Kept `TrayiDatabase` at schema version `1` with zero schema changes required.
+  - Kept `TrayiDatabase` at schema version `1` during Milestone 6A (upgraded to `v2` via `MIGRATION_1_2` in the subsequent multi-format attachment update).
   - Eliminated confusing duplication between built-in profiles: native **OpenAI** uses `https://api.openai.com/v1` (`gpt-4.1-mini`), while **Custom OpenAI-Compatible (HTTPS)** is clearly dedicated to third-party OpenAI-compatible servers (starting with an empty custom URL).
   - Updated `ModelsProvidersScreen` with official OpenAI setup guidance (`https://platform.openai.com/api-keys`), explicit API-vs-ChatGPT-subscription billing disclosure, and optional `OpenAI-Organization` / `OpenAI-Project` header hints.
 - **Automated Tests:**
@@ -91,6 +91,15 @@
 - **Conversations, Models & Settings Restraint:** Cleaned up ALL-CAPS badges and stale milestone copy (`strings.xml`, `ProviderModels.kt`, `DevelopmentMockProvider.kt`), added collapsible BYOK vault & Privacy detail sections, separated `Configured providers` from `Developer testing` on Models, and separated destructive `Remove Key` / `Delete Profile` actions from routine controls.
 - **Verification:** Added `UiModernizationTest` (Markdown, Models/Developer Mode separation, collapsible BYOK/Privacy disclosures, `w840dp-h1000dp` tablet `NavigationRail`, and `w320dp-h568dp` touch targets) and verified all 4 destinations on `emulator-5554`.
 
-## Recommended Next Increment: Milestone 6B — Release Hardening & Polish
-1. Final accessibility, multi-window/tablet, and physical-device QA pass across all 6 live providers (OpenAI Native, Ollama, OpenRouter, Claude, Gemini, Custom OpenAI-Compatible).
-2. Signed release AAB verification and Google Play pre-launch checklist.
+## Open-Source Readiness — Phase 1 (In Review) & Deferred Phase 2
+
+### Completed in Phase 1 (Governance, Licensing, CI & Documentation)
+- Added root [`LICENSE`](../LICENSE) (Apache License 2.0, with standard copyright placeholder preserved for maintainer confirmation), [`LICENSES/OFL-1.1.txt`](../LICENSES/OFL-1.1.txt), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) (verified SIL OFL 1.1 fonts & Apache-2.0 Material Symbols Rounded; `app/src/main/res/drawable-nodpi/ic_launcher_lotus_art.png` recorded as owner-confirmed original artwork; derived launcher XMLs and generated legacy-density mipmap variants distinguished separately; `public/assets/aistudio/Neon_Lotus_Serenity_Icon_040dc17f.png` recorded separately as unused owner-confirmed AI-generated artwork).
+- Added root [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`SECURITY.md`](../SECURITY.md), [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md), GitHub issue/PR templates (`.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`), Android CI workflow (`.github/workflows/android-ci.yml`), and redacted Gitleaks secret-scan workflow (`.github/workflows/secret-scan.yml` + `.gitleaks.toml`).
+- Synchronized root and `docs/` documentation (`README.md`, `DEVELOPMENT_GUIDE.md`, `docs/DEVELOPMENT_GUIDE.md`, `docs/PROVIDER_GUIDE.md`, `docs/SECURITY.md`, `docs/DATABASE.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_STATUS.md`) with current Room v2, attachment routing, JDK 25 / `./gradlew`, and honest QA status, removing the developer-specific Windows path from `DEVELOPMENT_GUIDE.md`.
+
+### Deferred to Phase 2 (Code, Build, Assets & Release Hardening)
+1. **Release Hardening & Signing:** Configure external upload keystore handling, enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`), configure `moshi-kotlin-codegen` / `proguard-rules.pro`, and verify signed release APK/AAB behavior on physical devices.
+2. **Build & Repo Scaffold Cleanup:** Remove unused `com.google.gms.google-services` and `secrets-gradle-plugin` plugins, `.env.example`, `metadata.json` AI Studio scaffold, unused catalog dependencies/resources, and dead `PendingMilestoneAdapter` code; add `gradlew.bat` if Windows CLI support is desired.
+3. **Maintainer Governance & Asset Decisions:** Confirm copyright attribution (`[yyyy] [name of copyright owner]`) in `LICENSE`, enable GitHub Private Vulnerability Reporting and/or a security contact in `SECURITY.md`, add a verified enforcement contact in `CODE_OF_CONDUCT.md`, decide whether to retain or remove unused AI-generated `Neon_Lotus_Serenity_Icon_040dc17f.png` (and clarify licensing/brand terms if kept), and confirm export lineage/brand licensing of `ic_launcher_monochrome.xml` and generated `mipmap-*` PNG variants.
+4. **Live Physical-Device QA & UX Hardening:** Execute `TESTING_CHECKLIST.md` across all 6 live providers and hardware Keystore, and address clipboard `EXTRA_IS_SENSITIVE` / SAF `.json` export and draft persistence.

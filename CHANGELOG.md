@@ -7,6 +7,8 @@ All notable changes to **Trayi** are documented in this file. Format follows [Ke
 ## [Unreleased]
 
 ### Added
+- Root open-source governance and licensing files: `LICENSE` (Apache-2.0), `LICENSES/OFL-1.1.txt`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1).
+- GitHub repository templates and workflows: `.github/ISSUE_TEMPLATE/` (`bug_report.yml`, `feature_request.yml`, `provider_compatibility.yml`), `.github/PULL_REQUEST_TEMPLATE.md`, `.github/workflows/android-ci.yml`, `.github/workflows/secret-scan.yml`, and `.gitleaks.toml`.
 - Shared UI design tokens and components in `TrayiComponents.kt` (`TrayiSpacing`, `TrayiLotusEmblem`, `TrayiPageHeader`, `TrayiSectionHeader`, `TrayiStatusBadge`, `TrayiSurfaceCard`, `TrayiEmptyState`, `TrayiDestructiveDialog`).
 - Clickable Markdown `[label](https://...)` and bare `http(s)://...` links (`LinkAnnotation.Url`), italic/strikethrough/horizontal rules, flexible tables, and full-height blockquote accent bars in `MarkdownMessageContent.kt`.
 - Collapsible `byok_vault_summary` security strip on Models and expandable `privacy_details_toggle` disclosures on Settings.
@@ -14,6 +16,7 @@ All notable changes to **Trayi** are documented in this file. Format follows [Ke
 - Root engineering docs: `DEVELOPMENT_GUIDE.md`, `RELEASE_CHECKLIST.md`, `TESTING_CHECKLIST.md`, and `CHANGELOG.md`.
 
 ### Changed
+- Updated `README.md`, `DEVELOPMENT_GUIDE.md`, and `docs/*` (`DEVELOPMENT_GUIDE.md`, `PROVIDER_GUIDE.md`, `SECURITY.md`, `DATABASE.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`) for Room v2, attachment routing, JDK 25 / POSIX `./gradlew`, honest live-QA boundaries, and local path removal.
 - Modernized UI hierarchy across `ChatScreen`, `ConversationsScreen`, `ModelsProvidersScreen`, `ProviderScopedModelBrowser`, `SettingsScreen`, `AttachmentUiComponents`, and `TrayiApp` (removed redundant user `"You"` labels, ALL-CAPS badge noise, and stale milestone copy; separated `Configured providers` from `Developer testing` and destructive profile/key actions; upgraded `ChatComposer` pill container and `NavigationRail`/`WindowInsets` handling).
 - Updated `PROJECT_STATUS_AND_ROADMAP.md` and `docs/PROJECT_STATUS.md` to reflect the verified current architecture and roadmap.
 

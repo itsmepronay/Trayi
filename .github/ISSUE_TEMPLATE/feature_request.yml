@@ -1,0 +1,39 @@
+name: Feature Request
+description: Propose a new capability, UX improvement, or architectural enhancement for Trayi
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Trayi prioritizes user privacy, local-first storage, clean Material 3 UX, and zero mandatory backend dependencies. New experimental features start gated behind `DeveloperFeaturePolicy`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      description: What user need or engineering gap does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behavior or Design
+      description: Describe the expected UI, provider contract, or persistence behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: rollout
+    attributes:
+      label: Expected Rollout Scope
+      options:
+        - Experimental (behind Settings -> Developer Mode first)
+        - UI / Polish improvement on existing GA feature
+        - Developer / Testing / CI tooling
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives & Trade-offs Considered
+      description: Mention any privacy, security, billing, or Room migration implications.

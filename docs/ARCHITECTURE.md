@@ -1,42 +1,43 @@
 # Trayi Architecture
 
-## 1. Platform Adaptation Notice
+## 1. Platform Overview
 
-This repository was initialized in Google AI Studio's **native Android Gradle workspace** (AGP 9.1.1, Kotlin 2.4.21, Jetpack Compose Material 3). Because no Flutter SDK exists in this container to analyze or compile Dart code, Milestone 1 is built as a genuine, verifiable **native Android Kotlin + Jetpack Compose** application.
+**Trayi** (`com.onlinesimpletools.trayi`) is a native Android application built with Kotlin (`2.4.21`), Android Gradle Plugin (`9.5.3`), Jetpack Compose Material 3, Room SQLite (`2.7.0`), and OkHttp (`4.10.0`).
 
-| Requested Stack Concept | Native Android Implementation in Trayi | Milestone |
-| --- | --- | --- |
-| Flutter UI + Material 3 | Jetpack Compose Material 3 (`TrayiTheme`, `TrayiTypography`) | M1 |
-| Riverpod State Management | `ViewModel` + `StateFlow` (`TrayiViewModel`, `TrayiUiState`) | M1 |
-| GoRouter Navigation | Navigation Compose (`TrayiApp`, adaptive `NavigationBar`/`NavigationRail`) | M1 |
-| `flutter_secure_storage` | `CredentialVault` contract -> Android Keystore / Encrypted storage | M1 contract / M2 impl |
-| Drift (SQLite) | `TrayiRepository` contract -> Local Room SQLite with migrations | M1 contract / M3 impl |
-| Dio Streaming HTTP | `ChatProvider` contract -> OkHttp SSE / NDJSON streaming adapters | M1 contract / M2–M5 impl |
+| Subsystem | Implementation in Trayi |
+| --- | --- |
+| UI & Design System | Jetpack Compose Material 3 (`TrayiTheme`, `TrayiTypography`, `TrayiComponents`, locally bundled Material Symbols Rounded icons) |
+| State Management | `ViewModel` + `StateFlow` (`TrayiViewModel`, `TrayiUiState`) |
+| Navigation | Navigation Compose (`TrayiApp` with custom `TrayiBottomNavigationBar` on compact screens and `NavigationRail` at `>= 600.dp`) |
+| Credential Storage | `CredentialVault` -> `EncryptedCredentialVault` (Android Keystore AES-256-GCM in `noBackupFilesDir`) |
+| Local Persistence | `TrayiRepository` -> `RoomTrayiRepository` (`TrayiDatabase` v2 with explicit migrations) |
+| Provider Transport | `ChatProvider` -> OkHttp SSE / NDJSON streaming adapters behind `ProviderRegistry` |
 
 ## 2. Package Structure
 
 ```text
 app/src/main/java/com/onlinesimpletools/
 ├── MainActivity.kt                    # Edge-to-edge activity entry point
-├── ui/
-│   ├── icons/                         # TrayiIcons Material Symbols wrapper
-│   └── theme/                         # Color tokens, bundled local fonts, M3 theme
+└── ui/
+    ├── components/                    # TrayiComponents.kt (shared tokens, Lotus emblem, cards, badges, dialogs)
+    ├── icons/                         # TrayiIcons Material Symbols Rounded registry
+    └── theme/                         # Color tokens, bundled SIL OFL fonts, M3 theme
 └── trayi/
     ├── ai/
     │   ├── contracts/                 # ProviderModels.kt, ChatProvider.kt, CredentialVault
-    │   ├── providers/                 # OpenAI, Anthropic, Gemini, OpenRouter, Ollama, OpenAI-Compatible, mock/
-    │   └── registry/                  # ProviderRegistry (policy-enforced resolution & PendingMilestoneAdapter)
+    │   ├── providers/                 # openai/, gemini/, anthropic/, openrouter/, ollama/, openai_compatible/, mock/
+    │   └── registry/                  # ProviderRegistry (policy-enforced resolution; legacy PendingMilestoneAdapter)
     ├── app/                           # TrayiApp.kt (adaptive nav), TrayiViewModel.kt
-    ├── attachments/                   # AttachmentStorageManager, Coordinator, CapabilityResolver
+    ├── attachments/                   # Zero-permission SAF staging, validation, ZIP/XXE-safe extraction, capability routing
     ├── core/
     │   ├── features/                  # FeaturePolicy.kt (rollout gating), DeveloperModePreferences.kt
     │   └── security/                  # EndpointValidator (HTTPS, private-IP, redaction), Keystore AES-GCM
     ├── data/
-    │   ├── local/                     # TrayiDatabase (Room v2), DAOs, Entities, RoomTrayiRepository
-    │   └── repository/                # TrayiRepository & DefaultSeedData
+    │   ├── local/                     # TrayiDatabase (Room v2), DAOs, Entities, MIGRATION_1_2, RoomTrayiRepository
+    │   └── repository/                # TrayiRepository, DefaultSeedData, ConversationRepository (v2 JSON export)
     ├── di/                            # TrayiContainer (manual constructor injection)
     └── features/
-        ├── chat/                      # ChatScreen.kt, MarkdownMessageContent.kt
+        ├── chat/                      # ChatScreen.kt, MarkdownMessageContent.kt, AttachmentUiComponents.kt
         ├── conversations/             # ConversationsScreen.kt (history & search)
         ├── providers/                 # ModelsProvidersScreen.kt, ProviderScopedModelBrowser.kt
         └── settings/                  # SettingsScreen.kt (theme, Developer Mode, privacy, export, clear)

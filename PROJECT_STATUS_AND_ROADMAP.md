@@ -4,7 +4,7 @@
 **Application ID:** `com.onlinesimpletools.trayi` (`namespace = "com.onlinesimpletools"`)  
 **Version:** `versionCode = 1`, `versionName = "1.0"`  
 **SDK Targets:** `minSdk = 24`, `targetSdk = 36`, `compileSdk = 36.1`  
-**Repository Origin:** `https://github.com/itsmepronay/Trayi.git` (branch `main`, HEAD `69bc5af` + local uncommitted UI modernization & Phase 1 stability changes)
+**Repository Origin:** `https://github.com/itsmepronay/Trayi.git` (branch `main`, HEAD `8fc980e` + local uncommitted Phase 1 open-source readiness updates)
 
 > This document is the single source of truth for Trayi's verified engineering status, baseline checks, confirmed risks, and phased roadmap toward a public GitHub release and eventual Google Play distribution.
 
@@ -112,7 +112,7 @@
 ### Phase 5 — Open-Source Preparation
 | ID | Task | Status | Risk | Files | Verification |
 | --- | --- | --- | --- | --- | --- |
-| `P5-OSS-1` | Add `LICENSE`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/`, update root `README.md`, and audit scaffold files (`metadata.json`, `public/`) | **NOT STARTED** | Low | `README.md`, `LICENSE`, `CONTRIBUTING.md`, `.github/` | Confirm zero secrets, accurate setup/privacy docs, and user approval before pushing/publishing. |
+| `P5-OSS-1` | Add `LICENSE`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/` templates & CI/secret-scan workflows, update docs, and audit scaffold files (`metadata.json`, `public/`) | **IN REVIEW (Phase 1 ready; Phase 2 cleanup deferred)** | Low | `README.md`, `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/`, `.gitleaks.toml`, `docs/*` | Verified `git diff --check`, YAML/TOML syntax, `:app:testDebugUnitTest`, `:app:lintDebug`, and `:app:assembleDebug`. `ic_launcher_lotus_art.png` recorded as owner-confirmed original artwork (with derived XMLs & generated legacy-density mipmap variants distinguished); unused `Neon_Lotus_Serenity_Icon_040dc17f.png` recorded separately as owner-confirmed AI-generated artwork (retention deferred to Phase 2). Remaining governance blockers: `LICENSE` copyright attribution, `SECURITY.md` PVR/contact, `CODE_OF_CONDUCT.md` enforcement contact, and mipmap/monochrome provenance/brand clarification. |
 
 ### Phase 6 — Release Readiness
 | ID | Task | Status | Risk | Files | Verification |

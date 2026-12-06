@@ -6,15 +6,29 @@ Users supply their own API credentials and remain responsible for provider API b
 
 ## Provider Implementation Matrix
 
-| Provider | Status | Protocol / Auth | Notes |
-| --- | --- | --- | --- |
-| Development Mock | **M1 (Active)** | Local simulated `Flow` | Clearly badged as `DEV MOCK`; supports `/error ...` triggers |
-| OpenAI-Compatible | **M2 (Active — Live HTTPS)** | `POST /chat/completions` (SSE + JSON fallback), `Authorization: Bearer` | Conservative third-party gateway adapter (vLLM, LiteLLM, Groq, Mistral, etc.); validates HTTPS, custom headers, cross-host redirects; optional keyless mode |
-| Google Gemini | **M4A (Active — Live HTTPS)** | Native REST `POST /models/{model}:streamGenerateContent?alt=sse` & `GET /models`, `x-goog-api-key` header | Official Gemini API; never uses `?key=` URL query params; live model discovery + curated fallback |
-| Anthropic Claude | **M4B (Active — Live HTTPS)** | Native Messages API `POST /v1/messages` (SSE + JSON fallback) & `GET /v1/models` (paginated), `x-api-key` + `anthropic-version: 2023-06-01` | Official Claude API; never combines `x-api-key` with `Authorization: Bearer`; no `anthropic-beta` |
-| OpenRouter | **M4C (Active — Live HTTPS)** | Native `POST /api/v1/chat/completions` (SSE + JSON fallback), `GET /api/v1/models`, `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi` | Exact OpenRouter model IDs, pricing summary, mid-stream SSE error handling, cached-model preservation |
-| Ollama | **M5 (Active — Native Local / HTTPS Proxy)** | Native `POST /api/chat` (`application/x-ndjson` stream) & `GET /api/tags`, keyless by default (optional `Authorization: Bearer` for HTTPS proxies) | Connects to reachable Ollama server (not on-device Android inference); preserves exact model tags (`model:tag`) |
-| OpenAI (Native) | **M6A (Active — Live HTTPS)** | Native `POST /v1/chat/completions` (SSE with `stream_options.include_usage` + JSON fallback) & `GET /v1/models`, `Authorization: Bearer` + optional `OpenAI-Organization` / `OpenAI-Project` | Official OpenAI API; reasoning-model parameter adaptation (`max_completion_tokens`, `developer` role), chat-model discovery filtering, cached-model preservation |
+| Provider | Code & Protocol Status | Automated Tests | Emulator UI | Live API / Physical Device QA |
+| --- | --- | --- | --- | --- |
+| Development Mock | **Active (`Developer Mode` only)** — Local simulated `Flow`; supports `/error ...` triggers | Verified (`DeveloperModeAndFeaturePolicyTest`) | Verified (`emulator-5554`, Dev Mode ON/OFF) | N/A (local mock only) |
+| OpenAI-Compatible | **Active (Live HTTPS)** — `POST /chat/completions` (SSE + JSON fallback), bounded `GET /models` discovery, `Authorization: Bearer`, cross-host redirect checks | Verified via `MockWebServer` (`OpenAiCompatibleProviderTest`, `TrayiIntegrationTest`) | Card & selector verified | **Unverified live / physical device** |
+| Google Gemini | **Active (Live HTTPS)** — `POST /models/{model}:streamGenerateContent?alt=sse` & `GET /models`, `x-goog-api-key` header (never `?key=`) | Verified via `MockWebServer` (`GeminiProviderTest`, `AttachmentProviderRoutingTest`) | Card verified | **Unverified live / physical device** |
+| Anthropic Claude | **Active (Live HTTPS)** — `POST /v1/messages` (SSE + JSON fallback) & paginated `GET /v1/models`, `x-api-key` + `anthropic-version: 2023-06-01` | Verified via `MockWebServer` (`AnthropicClaudeProviderTest`, `AttachmentProviderRoutingTest`) | Card verified | **Unverified live / physical device** |
+| OpenRouter | **Active (Live HTTPS)** — `POST /api/v1/chat/completions`, `GET /api/v1/models`, `GET /api/v1/auth/key`, `Authorization: Bearer` + `X-OpenRouter-Title: Trayi` | Verified via `MockWebServer` (`OpenRouterProviderTest`, `AttachmentProviderRoutingTest`) | Card verified | **Unverified live / physical device** |
+| Ollama | **Active (Local / LAN / HTTPS Proxy)** — `POST /api/chat` (`application/x-ndjson`) & `GET /api/tags`, keyless by default (optional `Authorization: Bearer`) | Verified via `MockWebServer` (`OllamaProviderTest`, `AttachmentProviderRoutingTest`) | Card verified | **Unverified live / physical device** |
+| OpenAI (Native) | **Active (Live HTTPS)** — `POST /v1/chat/completions` (`stream_options.include_usage`) & `GET /v1/models`, `Authorization: Bearer` + optional `OpenAI-Organization` / `OpenAI-Project`, reasoning adaptation | Verified via `MockWebServer` (`OpenAiProviderTest`, `AttachmentProviderRoutingTest`) | Card verified | **Unverified live / physical device** |
+
+> For full manual device-testing procedures and sign-off status, see [`TESTING_CHECKLIST.md`](../TESTING_CHECKLIST.md).
+
+## Attachment Capability Matrix (`AttachmentCapabilityResolver`)
+
+| Provider | Extracted Text (Docs/Code/CSV/Text PDF) | Native Images (Vision Models) | Native PDF | Native Audio | Native Video / Visual Keyframes |
+| --- | --- | --- | --- | --- | --- |
+| **OpenAI (Native)** | Supported | Supported (vision models) | Supported (`file` payload, `<= 10 MB`) | WAV / MP3 (`input_audio`, audio models) | Video keyframes on vision models (native video unsupported) |
+| **Google Gemini** | Supported | Supported (`inlineData`) | Supported (`inlineData`, `<= 10 MB`) | Supported (`inlineData`, `<= 12 MB`) | Native video (`inlineData`, `<= 12 MB`) or sampled keyframes |
+| **Anthropic Claude** | Supported | Supported (image blocks) | Supported (`document` PDF block, `<= 10 MB`) | Unsupported (rejected cleanly) | Video keyframes on vision models (native video unsupported) |
+| **OpenRouter** | Supported | Supported when `input_modalities` includes `"image"` | Supported when model `supportsPdfInput` (`<= 10 MB`) | WAV / MP3 when model `supportsAudioInput` | Video keyframes on vision models (native video unsupported) |
+| **Ollama** | Supported | Supported on vision models (e.g., `llava`, `gemma3`) | Falls back to extracted text or rendered page images on vision models | Unsupported (rejected cleanly) | Video/scanned-PDF frames on vision models (native video unsupported) |
+| **OpenAI-Compatible** | Supported | Supported only if model explicitly enables vision (`false` by default) | Falls back to extracted text or rendered page images if vision enabled | Unsupported unless model explicitly flags WAV/MP3 | Video keyframes if vision enabled (native video unsupported) |
+| **Development Mock** | Simulated local inspection summary (Developer Mode ON only) | Simulated local inspection | Simulated local inspection | Simulated local inspection | Simulated local inspection |
 
 ## OpenAI Native Provider (Milestone 6A)
 
@@ -41,9 +55,9 @@ Users supply their own API credentials and remain responsible for provider API b
 - **Accurate Streaming Usage & Fallback:** Requests `stream_options: {"include_usage": true}` and reads OpenAI's trailing usage-only SSE chunk (`choices: []` with `usage`), keeping `TokenUsage` null whenever omitted (never fabricating counts). Also supports non-streaming `application/json` fallback, SSE `refusal` text fallback, mid-stream HTTP 200 error payloads, premature EOF recovery (`INCOMPLETE`), and prompt `Call.cancel()` cancellation.
 - **Normalized Errors:** Maps HTTP `400`, `401`, `402`, `403`, `404` (`model_not_found`), `408`, `429` (distinguishing `rate_limit_exceeded` + `Retry-After` from `insufficient_quota` -> `InsufficientCredits`), `504`, `5xx`, timeouts, and network failures with both pattern-based and active-key redaction.
 
-### Supported Features & Current Limitations (Milestone 6A)
-- **Supported:** Multi-turn text chat over official `POST /v1/chat/completions`, system/developer prompts, reasoning-model parameter compatibility, live `GET /v1/models` chat discovery with offline cached-model preservation, SSE streaming with accurate provider-reported token usage, non-streaming JSON fallback, optional `OpenAI-Organization` and `OpenAI-Project` headers, prompt `Call.cancel()` cancellation, and Keystore-encrypted credential storage.
-- **Not Yet Implemented:** OpenAI Responses API (`/v1/responses`), multimodal image/file/audio attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, structured output schemas, and collapsible reasoning summaries.
+### Supported Features & Current Limitations
+- **Supported:** Multi-turn text chat over official `POST /v1/chat/completions`, system/developer prompts, reasoning-model parameter compatibility, live `GET /v1/models` chat discovery with offline cached-model preservation, SSE streaming with accurate provider-reported token usage, non-streaming JSON fallback, optional `OpenAI-Organization` and `OpenAI-Project` headers, attachment routing (extracted text, vision images, native PDF, WAV/MP3 `input_audio` on audio models, video keyframes on vision models; bounded up to `18 MB` multimodal payloads), prompt `Call.cancel()` cancellation, and Keystore-encrypted credential storage.
+- **Not Yet Implemented:** OpenAI Responses API (`/v1/responses`), native binary video uploads (`ProviderError.UnsupportedCapability` is thrown cleanly), tool/function calling, structured output schemas, and collapsible reasoning summaries.
 
 ## OpenRouter Native Provider (Milestone 4C)
 
@@ -73,9 +87,9 @@ Users supply their own API credentials and remain responsible for provider API b
 - **Cancellation, Incomplete Output & Retry Safety:** Tapping **Stop** or switching conversations cancels the coroutine and calls OkHttp `Call.cancel()`, flushing any partial text as `CANCELLED`. Premature EOF or mid-stream errors preserve partial text as `FAILED` (**INCOMPLETE**) and never auto-retry potentially billable requests.
 - **Normalized Errors:** Handles HTTP `400`, `401`, `402` (insufficient OpenRouter credits), `403`, `404` (unsupported/unavailable model or route), `408` (timeout), `429` (rate limit + `Retry-After`), `502` (upstream provider error), `503` (no eligible provider available), timeouts, and network failures with full secret redaction.
 
-### Supported Features & Current Limitations (Milestone 4C)
-- **Supported:** Multi-turn text chat, system prompts, exact OpenRouter model routing, SSE streaming with keepalive comment handling, mid-stream HTTP 200 error handling, non-streaming JSON fallback, provider-returned token usage display, live `GET /api/v1/models` discovery, offline cached-model preservation, read-only `GET /api/v1/auth/key` verification, encrypted Keystore vault credentials, and optional validated non-secret attribution headers (`HTTP-Referer`, `X-OpenRouter-Title`).
-- **Not Yet Implemented:** Multimodal image/file attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, provider-routing preference UI (`provider.order` / `provider.allow_fallbacks`), and reasoning/thinking collapsible display.
+### Supported Features & Current Limitations
+- **Supported:** Multi-turn text chat, system prompts, exact OpenRouter model routing, SSE streaming with keepalive comment handling, mid-stream HTTP 200 error handling, non-streaming JSON fallback, provider-returned token usage display, live `GET /api/v1/models` discovery, offline cached-model preservation, read-only `GET /api/v1/auth/key` verification, attachment routing driven by OpenRouter model capability metadata (extracted text, vision images, native PDF, WAV/MP3 audio, video keyframes), encrypted Keystore vault credentials, and optional validated non-secret attribution headers (`HTTP-Referer`, `X-OpenRouter-Title`).
+- **Not Yet Implemented:** Native binary video uploads (`ProviderError.UnsupportedCapability`), tool/function calling, provider-routing preference UI (`provider.order` / `provider.allow_fallbacks`), and reasoning/thinking collapsible display.
 
 ## Anthropic Claude Native Provider (Milestone 4B)
 
@@ -105,9 +119,9 @@ Users supply their own API credentials and remain responsible for provider API b
 - **Cancellation, Incomplete Output & Retry Safety:** Tapping **Stop** or switching conversations cancels the coroutine and calls OkHttp `Call.cancel()`, flushing any partial text to Room SQLite as `CANCELLED`. Premature EOF before `message_stop` or mid-stream network/server errors preserve partial text as `FAILED` (**INCOMPLETE**) and never auto-retry potentially billable requests.
 - **Normalized Errors:** Handles HTTP `400` (`invalid_request_error`, credit balance, invalid model), `401` (`authentication_error`), `402` (`billing_error`), `403` (`permission_error`), `404` (`not_found_error`), `413` (`request_too_large`), `429` (`rate_limit_error` + `Retry-After`), `500` (`api_error`), `529` (`overloaded_error`), timeouts, and network failures with full secret redaction.
 
-### Supported Features & Current Limitations (Milestone 4B)
-- **Supported:** Multi-turn text chat, top-level system prompts, native SSE streaming, non-streaming JSON fallback, input/output/total token usage display, paginated live `GET /v1/models` discovery, offline cached-model preservation, custom model IDs, encrypted Keystore vault credentials, and validated non-secret custom headers.
-- **Not Yet Implemented:** Multimodal image/PDF/file attachments (`MessagePart.AttachmentRef` is rejected explicitly with `ProviderError.UnsupportedCapability`), tool/function calling, prompt caching controls, batch APIs, and collapsible extended-thinking display.
+### Supported Features & Current Limitations
+- **Supported:** Multi-turn text chat, top-level system prompts, native SSE streaming, non-streaming JSON fallback, input/output/total token usage display, paginated live `GET /v1/models` discovery, offline cached-model preservation, custom model IDs, attachment routing (extracted text, native images, native PDF blocks, video keyframes on vision models), encrypted Keystore vault credentials, and validated non-secret custom headers.
+- **Not Yet Implemented:** Native audio/video file uploads (`ProviderError.UnsupportedCapability`), tool/function calling, prompt caching controls, batch APIs, and collapsible extended-thinking display.
 
 ## Google Gemini Native Provider (Milestone 4A)
 
@@ -135,9 +149,9 @@ Users supply their own API credentials and remain responsible for provider API b
 - **Streaming & Fallback:** Parses W3C SSE frames (`data: {...}` across arbitrary chunk boundaries and multi-line events), skips internal thinking parts (`"thought": true`) so only user-facing text streams into chat, extracts `usageMetadata` and `finishReason`, surfaces `promptFeedback.blockReason` / safety stops clearly, and supports non-streaming JSON object or JSON array fallback responses if an endpoint ignores `alt=sse`.
 - **Cancellation & Manual Retry:** Stopping generation or switching conversations cancels the coroutine and calls OkHttp `Call.cancel()`, flushing any partial text to Room SQLite as `CANCELLED`. Mid-stream network/server failures preserve partial text as `FAILED` (**INCOMPLETE**) and never auto-retry billable requests.
 
-### Supported Features & Current Limitations (Milestone 4A)
-- **Supported:** Text multi-turn chat, system prompts, streaming SSE responses, non-streaming JSON fallback, token usage display, live `GET /models` discovery (filtering `generateContent`-capable `gemini*` models), custom model IDs, encrypted vault credential management, and non-secret custom headers.
-- **Not Yet Implemented:** Multimodal image/file/audio attachments (`MessagePart.AttachmentRef` is rejected explicitly with `UnsupportedCapability` rather than silently dropped), tool/function calling, structured output schemas, and dedicated collapsible thought-summary rendering.
+### Supported Features & Current Limitations
+- **Supported:** Text multi-turn chat, system prompts, streaming SSE responses, non-streaming JSON fallback, token usage display, live `GET /models` discovery (filtering `generateContent`-capable `gemini*` models), custom model IDs, full multimodal `inlineData` attachment routing (images, native PDF, audio, video, plus extracted text), encrypted vault credential management, and non-secret custom headers.
+- **Not Yet Implemented:** Gemini File API resumable uploads beyond the `10 MB` PDF / `12 MB` media / `18 MB` payload limits, tool/function calling, structured output schemas, and dedicated collapsible thought-summary rendering.
 
 ## OpenAI-Compatible API Assumptions & Limitations (Milestone 2)
 
@@ -164,7 +178,7 @@ Trayi does **not** bundle on-device Android model weights; it connects to an Oll
    - **Android Cleartext Limitation for Arbitrary LAN IPs:** Android 9+ blocks cleartext HTTP globally unless listed in `network_security_config.xml`, and Android's XML format does not support CIDR subnets like `192.168.0.0/16`. To preserve global cleartext protection, Trayi only permits cleartext HTTP for `localhost`, `127.0.0.1`, `::1`, `10.0.2.2`, and `*.local`. For arbitrary LAN IP addresses or remote access, use an **HTTPS reverse proxy / Tailscale Serve** (recommended), a `.local` hostname, or `adb reverse`.
 4. **Remote / Tailnet / Reverse Proxy (`https://...` — Recommended):** Terminate TLS in front of Ollama with authentication (e.g., Tailscale Serve, WireGuard + Caddy/Nginx) and configure the `https://` URL plus optional Bearer token in Trayi. **Never expose an unauthenticated Ollama port to the public internet.**
 
-### Startup Behavior, Streaming & Current Limitations (Milestone 5)
+### Startup Behavior, Streaming & Current Limitations
 - **Zero Unsolicited Startup Network Probes:** Because Ollama requires no API key, Trayi deliberately does not probe Ollama automatically during app startup (avoiding 20-second hangs when your phone is away from home). Tap **Test Connection** or **Refresh Models** when connected to load installed models via `GET /api/tags`. If refresh fails offline, previously cached Room models remain selectable.
-- **No Fabricated Capabilities or Usage:** `GET /api/tags` does not return verified vision, tool-calling, or context-window limits, so Trayi sets `supportsVision = false`, `supportsToolCalling = false`, and `contextWindowTokens = null`. Token usage is populated only from real `prompt_eval_count` / `eval_count` fields on the final `done: true` NDJSON frame.
-- **Not Yet Implemented:** Pulling/downloading or deleting Ollama models from Trayi (run `ollama pull <model>` on the Ollama host), multimodal image/file attachments (`MessagePart.AttachmentRef` is rejected explicitly), tool/function calling, and on-device Android model execution.
+- **No Fabricated Capabilities or Usage:** `GET /api/tags` does not return verified vision, tool-calling, or context-window limits, so Trayi sets `supportsVision = false`, `supportsToolCalling = false`, and `contextWindowTokens = null` unless explicitly known (`isKnownVisionModel`). Token usage is populated only from real `prompt_eval_count` / `eval_count` fields on the final `done: true` NDJSON frame.
+- **Attachments & Deferred Scope:** Extracted text attachments are supported across all Ollama models, and base64 images (including scanned-PDF page renders and video keyframes) are supported on vision-capable Ollama models; native PDF, audio, and video payloads are rejected cleanly (`ProviderError.UnsupportedCapability`). Model pulling/downloading/deleting from Trayi, tool calling, and on-device Android model execution remain unimplemented.

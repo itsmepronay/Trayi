@@ -1,0 +1,18 @@
+title = "Trayi Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+# Narrowly allowlist ONLY clearly synthetic test fixtures inside unit/integration test files.
+# Any real credential accidentally placed inside test files or any match outside *Test.kt
+# will still be flagged.
+[[allowlists]]
+description = "Synthetic fake credential fixtures in unit and Robolectric test suites"
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^app/src/test/java/com/(example|onlinesimpletools)/.*Test\.kt$''',
+]
+regexes = [
+  '''(?i)(fake|test|secret|override|dummy|example|unique|shared|first|second|identical|delete-me|valid|proxy|corrupt|inv)|abcdef|123456|99999|654321|987654''',
+]

@@ -2,8 +2,8 @@
 
 ## 1. Opening in Android Studio
 
-1. Export or clone this project directory.
-2. Open the root folder in **Android Studio** (Meerkat / Narwhal or newer with JDK 17+ and Android SDK 36).
+1. Clone this repository.
+2. Open the root folder in **Android Studio** (Meerkat / Narwhal / Panda or newer with **JDK 25**, `gradle/gradle-daemon-jvm.properties`, and Android SDK 36).
 3. Wait for Gradle sync to complete (`settings.gradle.kts`, `gradle/libs.versions.toml`, `app/build.gradle.kts`).
 4. Select an Android emulator or physical Android device (API 24+) and run the `app` configuration.
 
@@ -11,16 +11,16 @@
 
 ```bash
 # Run JVM unit, Room persistence/migration, and Robolectric Compose UI tests (no emulator required)
-gradle :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest
 
 # Assemble debug APK
-gradle :app:assembleDebug
+./gradlew :app:assembleDebug
 
 # Run Android Lint static analysis
-gradle :app:lintDebug
+./gradlew :app:lintDebug
 ```
 
-> In Android Studio terminals that include the Gradle wrapper, you may substitute `./gradlew` if you generate one locally; this cloud build container uses `gradle` directly.
+> The repository includes the POSIX `./gradlew` script (used on Linux, macOS, WSL, Git Bash, and GitHub Actions CI). `gradlew.bat` is not currently committed; on Windows without WSL/Git Bash, run Gradle tasks directly from Android Studio.
 
 ## 2A. Developer Mode & Feature Rollout Policy
 

@@ -1,0 +1,55 @@
+name: Provider Compatibility
+description: Report a model discovery, streaming, attachment, or endpoint compatibility issue with a specific AI provider or gateway
+title: "[Provider]: "
+labels:
+  - provider-compatibility
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never share live API keys, Authorization headers, or private internal host credentials.** Use redacted placeholders (e.g., `https://api.example.com/v1`, `sk-••••1234`).
+  - type: dropdown
+    id: provider_type
+    attributes:
+      label: Provider Adapter
+      options:
+        - OpenAI (Native)
+        - Google Gemini
+        - Anthropic Claude
+        - OpenRouter
+        - Ollama (Local / LAN / HTTPS Proxy)
+        - Custom OpenAI-Compatible (Groq, vLLM, LiteLLM, Mistral, DeepSeek, etc.)
+    validations:
+      required: true
+  - type: input
+    id: endpoint_host
+    attributes:
+      label: Provider / Gateway Name & Base URL Pattern
+      placeholder: "e.g., Groq via https://api.groq.com/openai/v1 or local Ollama via http://10.0.2.2:11434"
+    validations:
+      required: true
+  - type: input
+    id: model_id
+    attributes:
+      label: Model ID(s) Tested
+      placeholder: "e.g., llama-3.3-70b-versatile, gemini-2.5-flash, claude-sonnet-4-..."
+  - type: dropdown
+    id: failure_stage
+    attributes:
+      label: Where Did It Fail?
+      options:
+        - URL / Header validation
+        - Test Connection (/models, /tags, /auth/key)
+        - Model Discovery / Catalog Refresh
+        - Streaming Chat Response (SSE / NDJSON)
+        - Attachment / Multimodal Input
+        - Cancellation / Error Mapping
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Observed Behavior & Redacted Response Shape
+      description: Describe the HTTP status, sanitized error message shown in Trayi, or redacted JSON/SSE shape returned by the provider.
+    validations:
+      required: true
