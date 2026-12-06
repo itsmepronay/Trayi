@@ -447,6 +447,192 @@ class OpenAiCompatibleProviderTest {
         assertNotNull(fallbackResult.latencyMs)
     }
 
+    @Test
+    fun discoverModels_parsesAllElevenGroqModelsAndMatchesConnectionTestCount() = runTest {
+        val groqKey = "gsk_fake_unit_test_groq_key_1234567890"
+        val vault = InMemoryDevCredentialVault()
+        val credRef = vault.storeKey("vault_key_groq", groqKey.toCharArray())
+        val profile = ProviderProfile(
+            id = "profile_groq",
+            displayName = "Groq",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.groq.com/openai/v1",
+            credentialRef = credRef,
+            requiresApiKey = true,
+            defaultModelId = "custom-model",
+        )
+
+        val expectedIds = listOf(
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-llama/llama-guard-4-12b",
+            "moonshotai/kimi-k2-instruct",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3-32b",
+            "whisper-large-v3",
+            "whisper-large-v3-turbo",
+            "allam-2-7b",
+        )
+        val groqModelsJson = buildString {
+            append("""{"object":"list","data":[""")
+            expectedIds.forEachIndexed { index, id ->
+                if (index > 0) append(',')
+                val ctx = if (index % 2 == 0) 131072 else 32768
+                append(
+                    """{"id":"$id","object":"model","created":${1730000000L + index},"owned_by":"GroqPartner","active":true,"context_window":$ctx,"public_apps":null}""",
+                )
+            }
+            append("""]}""")
+        }
+
+        val client = mockClient { req ->
+            assertEquals("https://api.groq.com/openai/v1/models", req.url.toString())
+            assertEquals("Bearer $groqKey", req.header("Authorization"))
+            buildResponse(req, 200, "application/json", groqModelsJson)
+        }
+
+        val provider = OpenAiCompatibleProvider(vault, client, Dispatchers.Unconfined)
+        val testResult = provider.testConnection(profile)
+        val discovered = provider.discoverModels(profile).getOrThrow()
+
+        assertTrue(testResult.success)
+        assertTrue(
+            "Expected testConnection detail to report 11 models, got: ${testResult.detail}",
+            testResult.detail.contains("11 model(s)"),
+        )
+        assertEquals(11, discovered.size)
+        assertEquals(expectedIds, discovered.map { it.id })
+        assertTrue(discovered.all { it.providerProfileId == "profile_groq" })
+        assertTrue(discovered.all { it.providerType == ProviderType.OPENAI_COMPATIBLE })
+        assertEquals(131072, discovered.first().capabilities.contextWindowTokens)
+        // Must not inject synthetic fallback "custom-model" alongside the 11 discovered models
+        assertFalse(discovered.any { it.id == "custom-model" })
+    }
+
+    @Test
+    fun discoverModels_deduplicatesIdsKeepsMinimalMetadataAndMatchesLargeTestConnectionCount() = runTest {
+        val (vault, profile) = setupProfileAndVault(baseUrl = "https://gateway.example.com/v1")
+
+        // Construct >20 KB response (exceeding 16 KB error buffer) with duplicates, missing metadata, and blank IDs
+        val padding = "x".repeat(2000)
+        val payload = buildString {
+            append("""{"data":[""")
+            append("""{"id":"model-minimal-1"},""")
+            append("""{"id":" model-minimal-1 ","owned_by":"dup-ignored"},""")
+            append("""{"id":"model-no-object","object":null,"owned_by":null,"description":"$padding"},""")
+            append("""{"id":"   "},""")
+            append("""{"no_id":"skip-me"},""")
+            for (i in 3..12) {
+                if (i > 3) append(',')
+                append("""{"id":"compat-model-$i","description":"$padding"}""")
+            }
+            append("""]}""")
+        }
+        assertTrue(payload.toByteArray().size > 16 * 1024)
+
+        val client = mockClient { req ->
+            buildResponse(req, 200, "application/json", payload)
+        }
+        val provider = OpenAiCompatibleProvider(vault, client, Dispatchers.Unconfined)
+
+        val testResult = provider.testConnection(profile)
+        val discovered = provider.discoverModels(profile).getOrThrow()
+
+        assertEquals(12, discovered.size)
+        assertTrue(testResult.detail.contains("12 model(s)"))
+        assertEquals("model-minimal-1", discovered[0].id)
+        assertEquals("model-no-object", discovered[1].id)
+        assertEquals("compat-model-12", discovered.last().id)
+    }
+
+    @Test
+    fun discoverModels_handlesUnconfiguredMissingKeyOpenEndpoint404AndFailuresWithoutLeakingSecrets() = runTest {
+        // 1. Blank baseUrl blueprint -> explicit fallback with zero network requests
+        val networkCalls = AtomicInteger(0)
+        val noNetClient = mockClient {
+            networkCalls.incrementAndGet()
+            throw AssertionError("Should not call network for blank baseUrl or missing required key")
+        }
+        val emptyVault = InMemoryDevCredentialVault()
+        val blankUrlProfile = ProviderProfile(
+            id = "profile_openai_compatible_default",
+            displayName = "Custom OpenAI-Compatible",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "",
+            requiresApiKey = true,
+            defaultModelId = "custom-model",
+        )
+        val blankResult = OpenAiCompatibleProvider(emptyVault, noNetClient, Dispatchers.Unconfined)
+            .discoverModels(blankUrlProfile)
+            .getOrThrow()
+        assertEquals(listOf("custom-model"), blankResult.map { it.id })
+        assertEquals(0, networkCalls.get())
+
+        // 2. Missing required key -> explicit fallback with zero network requests
+        val noKeyProfile = blankUrlProfile.copy(baseUrl = "https://api.groq.com/openai/v1")
+        val noKeyResult = OpenAiCompatibleProvider(emptyVault, noNetClient, Dispatchers.Unconfined)
+            .discoverModels(noKeyProfile)
+            .getOrThrow()
+        assertEquals(listOf("custom-model"), noKeyResult.map { it.id })
+        assertEquals(0, networkCalls.get())
+
+        // 3. Open endpoint (requiresApiKey = false) queries /models without Authorization header
+        var sawAuthHeader = false
+        val openClient = mockClient { req ->
+            sawAuthHeader = req.header("Authorization") != null
+            buildResponse(req, 200, "application/json", """{"data":[{"id":"open-a"},{"id":"open-b"}]}""")
+        }
+        val openProfile = noKeyProfile.copy(requiresApiKey = false)
+        val openModels = OpenAiCompatibleProvider(emptyVault, openClient, Dispatchers.Unconfined)
+            .discoverModels(openProfile)
+            .getOrThrow()
+        assertFalse(sawAuthHeader)
+        assertEquals(listOf("open-a", "open-b"), openModels.map { it.id })
+
+        // 4. 404 / 405 /models unsupported falls back cleanly to configured defaultModelId
+        val (vault, profile) = setupProfileAndVault()
+        val unsupported404Client = mockClient { req ->
+            buildResponse(req, 404, "application/json", """{"error":{"message":"Not found"}}""")
+        }
+        val fallback404 = OpenAiCompatibleProvider(vault, unsupported404Client, Dispatchers.Unconfined)
+            .discoverModels(profile)
+            .getOrThrow()
+        assertEquals(listOf("test-model-1"), fallback404.map { it.id })
+
+        // 5. Empty data list, malformed JSON, 500 error, oversized payload -> Result.failure without leaking key
+        val emptyListErr = OpenAiCompatibleProvider(
+            vault,
+            mockClient { req -> buildResponse(req, 200, "application/json", """{"data":[]}""") },
+            Dispatchers.Unconfined,
+        ).discoverModels(profile)
+        assertTrue(emptyListErr.isFailure)
+        assertTrue(emptyListErr.exceptionOrNull() is ProviderError.MalformedResponse)
+
+        val serverErr = OpenAiCompatibleProvider(
+            vault,
+            mockClient { req ->
+                buildResponse(req, 500, "application/json", """{"error":{"message":"Crash for $fakeApiKey"}}""")
+            },
+            Dispatchers.Unconfined,
+        ).discoverModels(profile)
+        assertTrue(serverErr.isFailure)
+        assertTrue(serverErr.exceptionOrNull() is ProviderError.ServerError)
+        assertFalse((serverErr.exceptionOrNull() as ProviderError).userMessage.contains(fakeApiKey))
+
+        val oversizedErr = OpenAiCompatibleProvider(
+            credentialVault = vault,
+            httpClient = mockClient { req ->
+                buildResponse(req, 200, "application/json", """{"data":[{"id":"m1","description":"${"a".repeat(1024)}"}]}""")
+            },
+            ioDispatcher = Dispatchers.Unconfined,
+            maxModelsResponseBytes = 128L,
+        ).discoverModels(profile)
+        assertTrue(oversizedErr.isFailure)
+        assertTrue(oversizedErr.exceptionOrNull() is ProviderError.MalformedResponse)
+    }
+
     private suspend fun runCatchingError(block: suspend () -> Unit): ProviderError? {
         return try {
             block()

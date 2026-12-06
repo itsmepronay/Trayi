@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -16,11 +17,13 @@ import com.onlinesimpletools.trayi.ai.contracts.ChatMessage
 import com.onlinesimpletools.trayi.ai.contracts.ChatProvider
 import com.onlinesimpletools.trayi.ai.contracts.ConnectionTestResult
 import com.onlinesimpletools.trayi.ai.contracts.GenerationConfig
+import com.onlinesimpletools.trayi.ai.contracts.InMemoryDevCredentialVault
 import com.onlinesimpletools.trayi.ai.contracts.ModelCapabilities
 import com.onlinesimpletools.trayi.ai.contracts.ModelInfo
 import com.onlinesimpletools.trayi.ai.contracts.ProviderError
 import com.onlinesimpletools.trayi.ai.contracts.ProviderProfile
 import com.onlinesimpletools.trayi.ai.contracts.ProviderType
+import com.onlinesimpletools.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider
 import com.onlinesimpletools.trayi.ai.registry.ProviderRegistry
 import com.onlinesimpletools.trayi.app.TrayiApp
 import com.onlinesimpletools.trayi.app.TrayiViewModel
@@ -30,7 +33,13 @@ import com.onlinesimpletools.trayi.di.TrayiContainer
 import com.onlinesimpletools.ui.theme.TrayiTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -281,6 +290,134 @@ class ProviderScopedModelPickerUiTest {
 
             assertEquals("profile_anthropic_blueprint", viewModel.uiState.value.selectedProviderProfileId)
             assertEquals("claude-sonnet-4-5", viewModel.uiState.value.selectedModelId)
+            } finally {
+                viewModelStore.clear()
+                ShadowLooper.idleMainLooper()
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun customOpenAiCompatibleGroqProfile_rendersModels11CountAndAllElevenSelectableInUi() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = TrayiDatabase.createInMemory(context)
+        try {
+            val groqIds = listOf(
+                "llama-3.1-8b-instant",
+                "llama-3.3-70b-versatile",
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-guard-4-12b",
+                "moonshotai/kimi-k2-instruct",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "qwen/qwen3-32b",
+                "whisper-large-v3",
+                "whisper-large-v3-turbo",
+                "allam-2-7b",
+            )
+            val groqJson = buildString {
+                append("""{"object":"list","data":[""")
+                groqIds.forEachIndexed { idx, id ->
+                    if (idx > 0) append(',')
+                    append("""{"id":"$id","object":"model","owned_by":"Groq","context_window":131072}""")
+                }
+                append("""]}""")
+            }
+            val mockClient = OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    assertEquals("https://api.groq.com/openai/v1/models", req.url.toString())
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "application/json")
+                        .body(groqJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val vault = InMemoryDevCredentialVault()
+            val compatProvider = OpenAiCompatibleProvider(vault, mockClient)
+            val viewModelStore = ViewModelStore()
+            val container = TrayiContainer(
+                repository = RoomTrayiRepository(database),
+                credentialVault = vault,
+                httpClient = mockClient,
+                providerRegistry = ProviderRegistry(listOf(compatProvider)),
+            )
+            val viewModel = ViewModelProvider(viewModelStore, TrayiViewModel.factory(container))[TrayiViewModel::class.java]
+            try {
+                composeTestRule.setContent {
+                    TrayiTheme {
+                        TrayiApp(viewModel = viewModel)
+                    }
+                }
+                composeTestRule.waitForIdle()
+
+                val err = viewModel.saveProviderProfile(
+                    existingId = "profile_openai_compatible_default",
+                    displayName = "Groq",
+                    providerType = ProviderType.OPENAI_COMPATIBLE,
+                    baseUrl = "https://api.groq.com/openai/v1",
+                    defaultModelId = "custom-model",
+                    rawApiKey = "gsk_fake_ui_test_key_1234567890",
+                    requiresApiKey = true,
+                )
+                assertEquals(null, err)
+
+                composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                    ShadowLooper.idleMainLooper()
+                    viewModel.uiState.value.modelsForProfile("profile_openai_compatible_default").size == 11
+                }
+
+                // Navigate to Models & Providers and test connection
+                composeTestRule.onNodeWithTag("nav_item_models").performClick()
+                composeTestRule.waitForIdle()
+
+                composeTestRule.onNodeWithTag("models_providers_list")
+                    .performScrollToNode(hasTestTag("test_connection_profile_openai_compatible_default"))
+                composeTestRule.onNodeWithTag("test_connection_profile_openai_compatible_default").performClick()
+                composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                    ShadowLooper.idleMainLooper()
+                    viewModel.uiState.value.connectionTestResults["profile_openai_compatible_default"] != null
+                }
+                composeTestRule.waitForIdle()
+
+                // Advance clock so any transient "Saved Groq profile" snackbar dismisses before tapping bottom buttons
+                composeTestRule.mainClock.advanceTimeBy(5_000L)
+                composeTestRule.waitForIdle()
+
+                composeTestRule.onNodeWithTag("models_providers_list")
+                    .performScrollToNode(hasTestTag("browse_models_profile_openai_compatible_default"))
+                composeTestRule.waitForIdle()
+                composeTestRule.onNodeWithText("Models (11)").assertIsDisplayed()
+                assertTrue(
+                    viewModel.uiState.value.connectionTestResults["profile_openai_compatible_default"]
+                        ?.detail
+                        ?.contains("11 model(s)") == true,
+                )
+
+                // Open the Groq-scoped model browser and verify the 11th model is displayed and selectable
+                composeTestRule.onNodeWithTag("browse_models_profile_openai_compatible_default")
+                    .performClick()
+                composeTestRule.waitForIdle()
+                composeTestRule.onNodeWithTag("models_scoped_browser").assertIsDisplayed()
+
+                composeTestRule.onNodeWithTag("model_picker_lazy_list")
+                    .performScrollToNode(hasTestTag("picker_model_profile_openai_compatible_default_allam-2-7b"))
+                composeTestRule.onNodeWithTag("picker_model_profile_openai_compatible_default_allam-2-7b")
+                    .assertIsDisplayed()
+                    .performClick()
+                composeTestRule.waitForIdle()
+
+                assertEquals("profile_openai_compatible_default", viewModel.uiState.value.selectedProviderProfileId)
+                assertEquals("allam-2-7b", viewModel.uiState.value.selectedModelId)
             } finally {
                 viewModelStore.clear()
                 ShadowLooper.idleMainLooper()

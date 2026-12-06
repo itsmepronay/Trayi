@@ -20,13 +20,17 @@ import com.squareup.moshi.JsonEncodingException
 import com.squareup.moshi.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,37 +46,119 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Live HTTPS OpenAI-compatible Chat Completions adapter with SSE streaming,
+ * Live HTTPS OpenAI-compatible Chat Completions and `/models` discovery adapter with SSE streaming,
  * structured cancellation, safe redirect protection, and secret-safe diagnostics.
  */
 class OpenAiCompatibleProvider(
     private val credentialVault: CredentialVault,
     private val httpClient: OkHttpClient = createDefaultHttpClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val maxModelsResponseBytes: Long = MAX_MODELS_RESPONSE_BYTES,
 ) : ChatProvider {
 
     override val providerType: ProviderType = ProviderType.OPENAI_COMPATIBLE
     override val displayName: String = ProviderType.OPENAI_COMPATIBLE.displayName
     override val isDevelopmentMock: Boolean = false
 
-    override suspend fun discoverModels(profile: ProviderProfile): Result<List<ModelInfo>> {
-        val configuredId = profile.defaultModelId.trim().ifBlank { "custom-model" }
-        val configuredModel = ModelInfo(
-            id = configuredId,
-            providerProfileId = profile.id,
-            providerType = ProviderType.OPENAI_COMPATIBLE,
-            displayName = configuredId,
-            description = "Configured model on ${profile.displayName}. Feature support varies by compatible server.",
-            capabilities = ModelCapabilities(
-                supportsStreaming = true,
-                supportsVision = false,
-                supportsToolCalling = false,
-                supportsSystemPrompt = true,
-            ),
-            isDevelopmentMock = false,
-        )
-        return Result.success(listOf(configuredModel))
-    }
+    override suspend fun discoverModels(profile: ProviderProfile): Result<List<ModelInfo>> =
+        withContext(ioDispatcher) {
+            if (profile.baseUrl.isBlank()) {
+                return@withContext Result.success(explicitFallbackModelsFor(profile))
+            }
+
+            val urlCheck = EndpointValidator.validateEndpointUrl(profile.baseUrl, profile.providerType)
+            if (!urlCheck.isValid || urlCheck.normalizedUrl == null) {
+                return@withContext Result.failure(
+                    ProviderError.InvalidEndpointConfig(
+                        urlCheck.errorMessage ?: "Invalid OpenAI-compatible base URL.",
+                    ),
+                )
+            }
+
+            val headerCheck = EndpointValidator.validateCustomHeaders(profile.customHeaders)
+            if (!headerCheck.isValid) {
+                return@withContext Result.failure(
+                    ProviderError.InvalidEndpointConfig(
+                        headerCheck.errorMessage ?: "Invalid custom headers.",
+                    ),
+                )
+            }
+
+            if (profile.requiresApiKey) {
+                val credAlias = profile.credentialRef?.keyAlias
+                if (credAlias.isNullOrBlank() || !credentialVault.hasKey(credAlias)) {
+                    return@withContext Result.success(explicitFallbackModelsFor(profile))
+                }
+            }
+
+            val activeCallRef = AtomicReference<Call?>(null)
+            coroutineScope {
+                val cancelWatcher = launch(ioDispatcher, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        activeCallRef.get()?.cancel()
+                    }
+                }
+                var response: Response? = null
+                try {
+                    val modelsUrl = buildModelsUrl(urlCheck.normalizedUrl)
+                    val (request, redactor) = buildAuthorizedRequest(
+                        url = modelsUrl,
+                        profile = profile,
+                        customHeaders = headerCheck.sanitizedHeaders,
+                        isPost = false,
+                        jsonBodyBytes = null,
+                    )
+
+                    response = executeWithSafeRedirects(
+                        initialRequest = request,
+                        profile = profile,
+                        activeCallRef = activeCallRef,
+                    )
+
+                    if (response.code == 404 || response.code == 405) {
+                        return@coroutineScope Result.success(explicitFallbackModelsFor(profile))
+                    }
+
+                    if (!response.isSuccessful) {
+                        return@coroutineScope Result.failure(mapHttpError(response, profile.defaultModelId, redactor))
+                    }
+
+                    val rawBody = OpenAiStyleTransportSupport.readBoundedUtf8(
+                        source = response.body?.source(),
+                        maxBytes = maxModelsResponseBytes,
+                        failOnExceed = true,
+                    )
+                    val parsedModels = parseModelsResponse(rawBody, profile)
+                    if (parsedModels.isEmpty()) {
+                        return@coroutineScope Result.failure(
+                            ProviderError.MalformedResponse(
+                                "${profile.displayName} /models endpoint returned no valid selectable models.",
+                            ),
+                        )
+                    }
+                    Result.success(parsedModels)
+                } catch (e: CancellationException) {
+                    activeCallRef.get()?.cancel()
+                    throw e
+                } catch (e: ProviderError) {
+                    Result.failure(e)
+                } catch (_: SocketTimeoutException) {
+                    Result.failure(
+                        ProviderError.Timeout("${profile.displayName} timed out while loading models."),
+                    )
+                } catch (_: IOException) {
+                    Result.failure(
+                        ProviderError.NetworkFailure("Could not reach ${profile.displayName} to refresh models."),
+                    )
+                } finally {
+                    activeCallRef.set(null)
+                    cancelWatcher.cancel()
+                    response?.close()
+                }
+            }
+        }
 
     override fun streamChat(
         profile: ProviderProfile,
@@ -120,7 +206,7 @@ class OpenAiCompatibleProvider(
 
         var response: Response? = null
         try {
-            val request = buildAuthorizedRequest(
+            val (request, redactor) = buildAuthorizedRequest(
                 url = targetUrl,
                 profile = profile,
                 customHeaders = headerCheck.sanitizedHeaders,
@@ -135,7 +221,7 @@ class OpenAiCompatibleProvider(
             )
 
             if (!response.isSuccessful) {
-                throw mapHttpError(response, model.id)
+                throw mapHttpError(response, model.id, redactor)
             }
 
             val body = response.body
@@ -205,7 +291,7 @@ class OpenAiCompatibleProvider(
             var response: Response? = null
             try {
                 val modelsUrl = buildModelsUrl(urlCheck.normalizedUrl)
-                val request = buildAuthorizedRequest(
+                val (request, redactor) = buildAuthorizedRequest(
                     url = modelsUrl,
                     profile = profile,
                     customHeaders = headerCheck.sanitizedHeaders,
@@ -222,8 +308,12 @@ class OpenAiCompatibleProvider(
 
                 when {
                     response.isSuccessful -> {
-                        val bodyText = readBoundedUtf8(response.body?.source(), MAX_ERROR_BODY_BYTES)
-                        val count = countDiscoveredModels(bodyText)
+                        val bodyText = OpenAiStyleTransportSupport.readBoundedUtf8(
+                            source = response.body?.source(),
+                            maxBytes = maxModelsResponseBytes,
+                            failOnExceed = false,
+                        )
+                        val count = tryParseModelCount(bodyText, profile)
                         val detail = if (count != null) {
                             "HTTPS connection verified ($latencyMs ms). Endpoint listed $count model(s)."
                         } else {
@@ -247,7 +337,7 @@ class OpenAiCompatibleProvider(
                         )
                     }
                     else -> {
-                        val mapped = mapHttpError(response, profile.defaultModelId)
+                        val mapped = mapHttpError(response, profile.defaultModelId, redactor)
                         ConnectionTestResult(
                             success = false,
                             headline = mapped.title,
@@ -290,7 +380,7 @@ class OpenAiCompatibleProvider(
         customHeaders: Map<String, String>,
         isPost: Boolean,
         jsonBodyBytes: ByteArray?,
-    ): Request {
+    ): Pair<Request, (String) -> String> {
         val builder = Request.Builder()
             .url(url)
             .header("Accept", if (isPost) "text/event-stream, application/json" else "application/json")
@@ -301,6 +391,9 @@ class OpenAiCompatibleProvider(
 
         val credAlias = profile.credentialRef?.keyAlias
         val shouldAttemptKeyLookup = profile.requiresApiKey || profile.credentialRef?.hasStoredSecret == true
+        var keyPrefix: String? = null
+        var keySuffix: String? = null
+        var keyLength = 0
 
         if (shouldAttemptKeyLookup) {
             if (credAlias.isNullOrBlank()) {
@@ -314,6 +407,11 @@ class OpenAiCompatibleProvider(
                             val token = String(lookup.secretChars).trim()
                             if (token.isEmpty()) {
                                 throw ProviderError.MissingCredentials(profile.displayName)
+                            }
+                            keyLength = token.length
+                            if (keyLength >= 8) {
+                                keyPrefix = token.take(4)
+                                keySuffix = token.takeLast(4)
                             }
                             builder.header("Authorization", "Bearer $token")
                         } finally {
@@ -340,7 +438,12 @@ class OpenAiCompatibleProvider(
         } else {
             builder.get()
         }
-        return builder.build()
+        val redactor = OpenAiStyleTransportSupport.createActiveKeyRedactor(
+            keyPrefix = keyPrefix,
+            keySuffix = keySuffix,
+            keyLength = keyLength,
+        )
+        return builder.build() to redactor
     }
 
     private fun executeWithSafeRedirects(
@@ -672,7 +775,11 @@ class OpenAiCompatibleProvider(
         }
     }
 
-    private fun mapHttpError(response: Response, modelId: String): ProviderError {
+    private fun mapHttpError(
+        response: Response,
+        modelId: String,
+        redactor: (String) -> String = EndpointValidator::redactSecretsInText,
+    ): ProviderError {
         val statusCode = response.code
         val retryAfter = response.header("Retry-After")?.trim()?.toIntOrNull()
         val bodySnippet = readBoundedUtf8(response.body?.source(), MAX_ERROR_BODY_BYTES)
@@ -682,7 +789,7 @@ class OpenAiCompatibleProvider(
             .lowercase()
 
         val safeSnippet = parsed.message
-            ?.let { EndpointValidator.redactSecretsInText(it) }
+            ?.let(redactor)
             ?.take(220)
 
         return when (statusCode) {
@@ -777,26 +884,52 @@ class OpenAiCompatibleProvider(
         }
     }
 
-    private fun countDiscoveredModels(rawBody: String): Int? {
-        if (rawBody.isBlank()) return null
+    private data class RawCompatibleModel(
+        val id: String,
+        val displayName: String? = null,
+        val ownedBy: String? = null,
+        val description: String? = null,
+        val contextWindowTokens: Int? = null,
+    )
+
+    private fun tryParseModelCount(rawBody: String, profile: ProviderProfile): Int? {
         return try {
+            parseModelsResponse(rawBody, profile).size
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseModelsResponse(rawBody: String, profile: ProviderProfile): List<ModelInfo> {
+        if (rawBody.isBlank()) {
+            throw ProviderError.MalformedResponse("${profile.displayName} /models endpoint returned an empty response.")
+        }
+        val rawModels = linkedMapOf<String, RawCompatibleModel>()
+        var sawDataArray = false
+
+        try {
             val buffer = Buffer().writeUtf8(rawBody)
-            var count: Int? = null
             JsonReader.of(buffer).use { reader ->
-                if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return null
+                if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+                    throw ProviderError.MalformedResponse("Expected JSON object from ${profile.displayName} /models endpoint.")
+                }
                 reader.beginObject()
                 while (reader.hasNext()) {
                     when (reader.nextName()) {
                         "data" -> {
                             if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
-                                var total = 0
+                                sawDataArray = true
                                 reader.beginArray()
                                 while (reader.hasNext()) {
-                                    reader.skipValue()
-                                    total++
+                                    if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+                                        readRawCompatibleModel(reader)?.let { entry ->
+                                            rawModels.putIfAbsent(entry.id, entry)
+                                        }
+                                    } else {
+                                        reader.skipValue()
+                                    }
                                 }
                                 reader.endArray()
-                                count = total
                             } else {
                                 reader.skipValue()
                             }
@@ -806,10 +939,133 @@ class OpenAiCompatibleProvider(
                 }
                 reader.endObject()
             }
-            count
+        } catch (e: ProviderError) {
+            throw e
+        } catch (_: JsonDataException) {
+            throw ProviderError.MalformedResponse("Malformed JSON received from ${profile.displayName} /models endpoint.")
+        } catch (_: JsonEncodingException) {
+            throw ProviderError.MalformedResponse("Malformed JSON syntax received from ${profile.displayName} /models endpoint.")
         } catch (_: Exception) {
-            null
+            throw ProviderError.MalformedResponse("Unable to parse ${profile.displayName} /models response.")
         }
+
+        if (!sawDataArray) {
+            throw ProviderError.MalformedResponse("${profile.displayName} /models response was missing the 'data' list.")
+        }
+
+        return rawModels.values
+            .take(MAX_DISCOVERED_MODELS)
+            .map { entry ->
+                val resolvedName = entry.displayName?.trim()?.takeIf { it.isNotBlank() } ?: entry.id
+                val ownerPart = entry.ownedBy?.trim()?.takeIf { it.isNotBlank() }?.let { " · Owner: $it" }.orEmpty()
+                val resolvedDescription = entry.description?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "Discovered from ${profile.displayName}$ownerPart"
+                ModelInfo(
+                    id = entry.id,
+                    providerProfileId = profile.id,
+                    providerType = ProviderType.OPENAI_COMPATIBLE,
+                    displayName = resolvedName,
+                    description = resolvedDescription,
+                    capabilities = ModelCapabilities(
+                        supportsStreaming = true,
+                        supportsVision = false,
+                        supportsToolCalling = false,
+                        supportsSystemPrompt = true,
+                        contextWindowTokens = entry.contextWindowTokens,
+                    ),
+                    isDevelopmentMock = false,
+                )
+            }
+    }
+
+    private fun readRawCompatibleModel(reader: JsonReader): RawCompatibleModel? {
+        var id: String? = null
+        var displayName: String? = null
+        var ownedBy: String? = null
+        var description: String? = null
+        var contextWindowTokens: Int? = null
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "id" -> id = reader.nextNullableString()
+                "name", "display_name" -> {
+                    val candidate = reader.nextNullableString()
+                    if (displayName.isNullOrBlank() && !candidate.isNullOrBlank()) {
+                        displayName = candidate
+                    }
+                }
+                "owned_by" -> ownedBy = reader.nextNullableString()
+                "description" -> description = reader.nextNullableString()
+                "context_window", "max_context_length", "context_length" -> {
+                    val parsed = reader.nextNullableInt()?.takeIf { it > 0 }
+                    if (contextWindowTokens == null && parsed != null) {
+                        contextWindowTokens = parsed
+                    }
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+
+        val cleanId = id?.trim().orEmpty()
+        if (cleanId.isEmpty()) return null
+        return RawCompatibleModel(
+            id = cleanId,
+            displayName = displayName,
+            ownedBy = ownedBy,
+            description = description,
+            contextWindowTokens = contextWindowTokens,
+        )
+    }
+
+    private fun JsonReader.nextNullableString(): String? {
+        return when (peek()) {
+            JsonReader.Token.STRING -> nextString()
+            JsonReader.Token.NULL -> {
+                nextNull<Unit>()
+                null
+            }
+            else -> {
+                skipValue()
+                null
+            }
+        }
+    }
+
+    private fun JsonReader.nextNullableInt(): Int? {
+        return when (peek()) {
+            JsonReader.Token.NUMBER -> runCatching { nextInt() }.getOrNull()
+            JsonReader.Token.STRING -> nextString().trim().toIntOrNull()
+            JsonReader.Token.NULL -> {
+                nextNull<Unit>()
+                null
+            }
+            else -> {
+                skipValue()
+                null
+            }
+        }
+    }
+
+    private fun explicitFallbackModelsFor(profile: ProviderProfile): List<ModelInfo> {
+        val configuredId = profile.defaultModelId.trim().ifBlank { "custom-model" }
+        return listOf(
+            ModelInfo(
+                id = configuredId,
+                providerProfileId = profile.id,
+                providerType = ProviderType.OPENAI_COMPATIBLE,
+                displayName = configuredId,
+                description = "Configured model on ${profile.displayName}. Feature support varies by compatible server.",
+                capabilities = ModelCapabilities(
+                    supportsStreaming = true,
+                    supportsVision = false,
+                    supportsToolCalling = false,
+                    supportsSystemPrompt = true,
+                ),
+                isDevelopmentMock = false,
+            ),
+        )
     }
 
     private fun buildChatRequestJson(
@@ -824,15 +1080,21 @@ class OpenAiCompatibleProvider(
     )
 
     private fun buildChatCompletionsUrl(normalizedBaseUrl: String): String {
-        return if (normalizedBaseUrl.endsWith("/chat/completions", ignoreCase = true)) {
-            normalizedBaseUrl
+        val trimmed = normalizedBaseUrl.trimEnd('/')
+        return if (trimmed.endsWith("/chat/completions", ignoreCase = true)) {
+            trimmed
         } else {
-            "$normalizedBaseUrl/chat/completions"
+            "$trimmed/chat/completions"
         }
     }
 
     private fun buildModelsUrl(normalizedBaseUrl: String): String {
-        val base = normalizedBaseUrl.removeSuffix("/chat/completions")
+        val trimmed = normalizedBaseUrl.trimEnd('/')
+        val base = if (trimmed.endsWith("/chat/completions", ignoreCase = true)) {
+            trimmed.dropLast("/chat/completions".length)
+        } else {
+            trimmed
+        }
         return if (base.endsWith("/models", ignoreCase = true)) {
             base
         } else {
@@ -860,6 +1122,8 @@ class OpenAiCompatibleProvider(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_REDIRECT_HOPS = 3
         private const val MAX_ERROR_BODY_BYTES = 16 * 1024
+        const val MAX_MODELS_RESPONSE_BYTES = 2L * 1024L * 1024L
+        private const val MAX_DISCOVERED_MODELS = 1000
 
         fun createDefaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

@@ -1019,4 +1019,171 @@ class TrayiIntegrationTest {
         assertTrue(exported.contains("OpenAI native chat!"))
         assertFalse(exported.contains(fakeOpenAiKey))
     }
+
+    @Test
+    fun openAiCompatibleEndToEnd_groqElevenModels_isolatedAcrossMultipleProfiles_refreshAndStability() = runTest {
+        val groqKey = "gsk_fake_integration_groq_key_123456"
+        val togetherKey = "tok_fake_integration_together_654321"
+        val failGroqRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val groqModelIds = listOf(
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-llama/llama-guard-4-12b",
+            "moonshotai/kimi-k2-instruct",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3-32b",
+            "whisper-large-v3",
+            "whisper-large-v3-turbo",
+            "allam-2-7b",
+        )
+        val togetherModelIds = listOf(
+            "llama-3.3-70b-versatile", // intentional overlap across distinct OPENAI_COMPATIBLE profiles
+            "Qwen/Qwen2.5-72B-Instruct-Turbo",
+            "deepseek-ai/DeepSeek-V3",
+        )
+
+        val mockHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val host = req.url.host
+                when {
+                    host == "api.groq.com" && req.url.encodedPath == "/openai/v1/models" -> {
+                        assertEquals("Bearer $groqKey", req.header("Authorization"))
+                        if (failGroqRefresh.get()) {
+                            val errBody = """{"error":{"message":"Groq outage for $groqKey","type":"server_error"}}"""
+                            return@addInterceptor okhttp3.Response.Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(503)
+                                .message("Service Unavailable")
+                                .header("Content-Type", "application/json")
+                                .body(errBody.toResponseBody("application/json".toMediaType()))
+                                .build()
+                        }
+                        val json = buildString {
+                            append("""{"object":"list","data":[""")
+                            groqModelIds.forEachIndexed { idx, id ->
+                                if (idx > 0) append(',')
+                                append("""{"id":"$id","object":"model","owned_by":"Groq","context_window":131072}""")
+                            }
+                            append("""]}""")
+                        }
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "application/json")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    host == "api.together.xyz" && req.url.encodedPath == "/v1/models" -> {
+                        assertEquals("Bearer $togetherKey", req.header("Authorization"))
+                        val json = buildString {
+                            append("""{"data":[""")
+                            togetherModelIds.forEachIndexed { idx, id ->
+                                if (idx > 0) append(',')
+                                append("""{"id":"$id"}""")
+                            }
+                            append("""]}""")
+                        }
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Type", "application/json")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> throw AssertionError("Unexpected URL: ${req.url}")
+                }
+            }
+            .build()
+
+        val vault = InMemoryDevCredentialVault()
+        val container = TrayiContainer(
+            credentialVault = vault,
+            httpClient = mockHttpClient,
+            providerRegistry = ProviderRegistry(
+                listOf(
+                    DevelopmentMockProvider(0L),
+                    com.onlinesimpletools.trayi.ai.providers.openai_compatible.OpenAiCompatibleProvider(
+                        vault,
+                        mockHttpClient,
+                        testDispatcher,
+                    ),
+                ),
+            ),
+        )
+        val viewModel = TrayiViewModel(container)
+        advanceUntilIdle()
+
+        // 1. Configure Groq via Custom OpenAI-Compatible profile
+        val groqErr = viewModel.saveProviderProfile(
+            existingId = "profile_openai_compatible_default",
+            displayName = "Groq",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.groq.com/openai/v1",
+            defaultModelId = "custom-model",
+            rawApiKey = groqKey,
+            requiresApiKey = true,
+        )
+        assertEquals(null, groqErr)
+        advanceUntilIdle()
+
+        viewModel.testProviderConnection("profile_openai_compatible_default")
+        advanceUntilIdle()
+
+        val testRes = viewModel.uiState.value.connectionTestResults["profile_openai_compatible_default"]!!
+        assertTrue(testRes.success)
+        assertTrue(testRes.detail.contains("11 model(s)"))
+        val groqModels = viewModel.uiState.value.modelsForProfile("profile_openai_compatible_default")
+        assertEquals(11, groqModels.size)
+        assertEquals(groqModelIds, groqModels.map { it.id })
+
+        // 2. Add a second Custom OpenAI-Compatible profile (Together) with overlapping model ID
+        val togetherErr = viewModel.saveProviderProfile(
+            existingId = null,
+            displayName = "Together AI",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.together.xyz/v1",
+            defaultModelId = "deepseek-ai/DeepSeek-V3",
+            rawApiKey = togetherKey,
+            requiresApiKey = true,
+        )
+        assertEquals(null, togetherErr)
+        advanceUntilIdle()
+
+        val togetherProfile = viewModel.uiState.value.providerProfiles.first { it.displayName == "Together AI" }
+        assertEquals(11, viewModel.uiState.value.modelsForProfile("profile_openai_compatible_default").size)
+        assertEquals(3, viewModel.uiState.value.modelsForProfile(togetherProfile.id).size)
+
+        // 3. Select a Groq model and verify it stays stable across successful and failed refreshes
+        viewModel.selectModel("profile_openai_compatible_default", "llama-3.3-70b-versatile")
+        advanceUntilIdle()
+        assertEquals("profile_openai_compatible_default", viewModel.uiState.value.selectedProviderProfileId)
+        assertEquals("llama-3.3-70b-versatile", viewModel.uiState.value.selectedModelId)
+
+        viewModel.refreshProviderModels("profile_openai_compatible_default")
+        advanceUntilIdle()
+        assertEquals(11, viewModel.uiState.value.modelsForProfile("profile_openai_compatible_default").size)
+        assertEquals("llama-3.3-70b-versatile", viewModel.uiState.value.selectedModelId)
+
+        // 4. Failed refresh preserves all 11 cached Groq models, keeps Together isolated, and redacts API key
+        failGroqRefresh.set(true)
+        viewModel.refreshProviderModels("profile_openai_compatible_default")
+        advanceUntilIdle()
+        assertEquals(11, viewModel.uiState.value.modelsForProfile("profile_openai_compatible_default").size)
+        assertEquals(3, viewModel.uiState.value.modelsForProfile(togetherProfile.id).size)
+        assertEquals("llama-3.3-70b-versatile", viewModel.uiState.value.selectedModelId)
+        val refreshErr = viewModel.uiState.value.modelRefreshErrors["profile_openai_compatible_default"].orEmpty()
+        assertTrue(refreshErr.isNotBlank())
+        assertFalse(refreshErr.contains(groqKey))
+    }
 }
