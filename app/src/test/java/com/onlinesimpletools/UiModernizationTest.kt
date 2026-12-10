@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.onlinesimpletools.trayi.ai.providers.mock.DevelopmentMockProvider
@@ -184,6 +185,11 @@ class UiModernizationTest {
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("send_message_button").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("chat_composer_input").performTextInput("Hello")
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("send_message_button")
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)

@@ -349,7 +349,8 @@ class ChatLoadingLifecycleRegressionTest {
             composeTestRule.onNodeWithTag("assistant_preparing_indicator").assertDoesNotExist()
             composeTestRule.onNodeWithTag("generation_status_strip").assertIsDisplayed()
             composeTestRule.onNodeWithText("Generation stopped by user").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("send_message_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("stop_generation_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("send_message_button").assertDoesNotExist()
         } finally {
             steps.close()
             store.clear()

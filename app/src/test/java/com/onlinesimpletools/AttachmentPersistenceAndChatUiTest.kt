@@ -198,8 +198,8 @@ class AttachmentPersistenceAndChatUiTest {
             }
             composeTestRule.waitForIdle()
 
-            // Initially Send is disabled (empty composer, no attachments)
-            composeTestRule.onNodeWithTag("send_message_button").assertIsNotEnabled()
+            // Initially Send is hidden (empty composer, no attachments)
+            composeTestRule.onNodeWithTag("send_message_button").assertDoesNotExist()
 
             // Stage one valid CSV and one blocked ELF executable
             val validCsv = AttachmentSource(

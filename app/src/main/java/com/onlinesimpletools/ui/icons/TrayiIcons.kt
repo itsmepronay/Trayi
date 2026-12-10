@@ -49,7 +49,7 @@ value class TrayiIconResource(@DrawableRes val resId: Int)
  *
  * Primary style: Material Symbols Rounded (Outlined, 24dp optical size, weight 400).
  * Complementary style: Material Symbols Rounded Filled (FILL=1) reserved intentionally for
- * active navigation destinations, primary composer Send/Stop buttons, and active model selection.
+ * active navigation destinations, primary composer Stop button, and active model selection.
  */
 object TrayiIcons {
     // Bottom Navigation & Navigation Rail (unselected = outlined, selected = filled)
@@ -63,7 +63,7 @@ object TrayiIcons {
     val SettingsSelected = TrayiIconResource(R.drawable.ic_ms_settings_rounded_filled)
 
     // Chat Composer & Message Actions
-    val Send = TrayiIconResource(R.drawable.ic_ms_send_rounded_filled)
+    val Send = TrayiIconResource(R.drawable.ic_ms_arrow_upward_rounded)
     val Stop = TrayiIconResource(R.drawable.ic_ms_stop_rounded_filled)
     val NewChat = TrayiIconResource(R.drawable.ic_ms_add_comment_rounded)
     val Copy = TrayiIconResource(R.drawable.ic_ms_content_copy_rounded)

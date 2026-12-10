@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.onlinesimpletools.trayi.ai.contracts.ProviderType
@@ -121,11 +122,20 @@ class TrayiIconsTest {
             .assertTouchWidthIsEqualTo(48.dp)
             .assertTouchHeightIsEqualTo(48.dp)
 
+        // Send button stays hidden while empty, then appears with 48dp target when non-whitespace text is entered
+        composeTestRule.onNodeWithTag("send_message_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("chat_composer_input").performTextInput("Hello Trayi")
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("send_message_button")
             .assertIsDisplayed()
             .assertContentDescriptionEquals(context.getString(R.string.chat_send_message))
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+
+        viewModel.onComposerTextChanged("")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("send_message_button").assertDoesNotExist()
 
         // Switch across all remaining destinations and confirm selected/unselected icon state transitions
         composeTestRule.onNodeWithTag("nav_item_conversations").performClick()

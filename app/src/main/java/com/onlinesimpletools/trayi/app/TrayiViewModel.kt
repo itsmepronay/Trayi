@@ -125,6 +125,14 @@ data class TrayiUiState(
         )
     }
 
+    val hasSupportedStagedAttachment: Boolean
+        get() = stagedAttachments.any {
+            it.state == AttachmentProcessingState.READY && compatibilityFor(it).isSupported
+        }
+
+    val shouldShowSendButton: Boolean
+        get() = composerText.isNotBlank() || hasSupportedStagedAttachment
+
     val canSendComposer: Boolean
         get() {
             if (isActiveModelRestrictedByDeveloperMode) return false

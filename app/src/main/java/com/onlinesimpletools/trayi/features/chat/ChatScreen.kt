@@ -2,7 +2,17 @@ package com.onlinesimpletools.trayi.features.chat
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,23 +37,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,7 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -389,6 +397,7 @@ fun ChatScreen(
                 stringResource(R.string.chat_composer_placeholder, activeModelDisplayName)
             },
             isGenerating = isGenerating,
+            showSend = uiState.shouldShowSendButton,
             canSend = uiState.canSendComposer,
             onTextChange = onComposerChange,
             onAttachClick = { showAttachmentSheet = true },
@@ -857,6 +866,7 @@ private fun ChatComposer(
     text: String,
     placeholderText: String,
     isGenerating: Boolean,
+    showSend: Boolean,
     canSend: Boolean,
     onTextChange: (String) -> Unit,
     onAttachClick: () -> Unit,
@@ -864,6 +874,19 @@ private fun ChatComposer(
     onStop: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    var hasWrappedLines by remember { mutableStateOf(false) }
+    val showTrailingAction = isGenerating || showSend
+    val isMultiline = text.contains('\n') || (text.isNotEmpty() && hasWrappedLines)
+
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "composer_border_color",
+    )
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -878,25 +901,23 @@ private fun ChatComposer(
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isFocused) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                        },
-                    ),
+                    border = BorderStroke(width = 1.dp, color = borderColor),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 760.dp),
+                        .widthIn(max = 760.dp)
+                        .testTag("chat_composer_container"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.Bottom,
+                        verticalAlignment = if (isMultiline) {
+                            Alignment.Bottom
+                        } else {
+                            Alignment.CenterVertically
+                        },
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         IconButton(
@@ -906,80 +927,156 @@ private fun ChatComposer(
                                 .size(48.dp)
                                 .testTag("attach_file_button"),
                         ) {
-                            TrayiIcon(
-                                icon = TrayiIcons.AttachFile,
-                                contentDescription = stringResource(R.string.chat_attach_file),
-                                size = TrayiIconSize.Medium,
-                                tint = if (isGenerating) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isGenerating) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
                                 } else {
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                                 },
-                            )
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    TrayiIcon(
+                                        icon = TrayiIcons.Add,
+                                        contentDescription = stringResource(R.string.chat_attach_file),
+                                        size = 22.dp,
+                                        tint = if (isGenerating) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                }
+                            }
                         }
 
-                        TextField(
+                        BasicTextField(
                             value = text,
                             onValueChange = onTextChange,
-                            placeholder = {
-                                Text(
-                                    text = placeholderText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             minLines = 1,
                             maxLines = 5,
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                disabledContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                            ),
+                            onTextLayout = { result ->
+                                hasWrappedLines = result.lineCount > 1
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .onFocusChanged { isFocused = it.isFocused }
                                 .testTag("chat_composer_input"),
+                            decorationBox = { innerTextField ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .padding(
+                                            start = 4.dp,
+                                            end = if (showTrailingAction) 4.dp else 14.dp,
+                                            top = 10.dp,
+                                            bottom = 10.dp,
+                                        ),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (text.isEmpty()) {
+                                        Text(
+                                            text = placeholderText,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
 
-                        if (isGenerating) {
-                            FilledIconButton(
-                                onClick = onStop,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("stop_generation_button"),
-                            ) {
-                                TrayiIcon(
-                                    icon = TrayiIcons.Stop,
-                                    contentDescription = stringResource(R.string.chat_stop_generation),
-                                )
-                            }
-                        } else {
-                            FilledIconButton(
-                                onClick = onSend,
-                                enabled = canSend,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("send_message_button"),
-                            ) {
-                                TrayiIcon(
-                                    icon = TrayiIcons.Send,
-                                    contentDescription = stringResource(R.string.chat_send_message),
-                                    size = TrayiIconSize.Medium,
-                                )
+                        AnimatedVisibility(
+                            visible = showTrailingAction,
+                            enter = fadeIn(tween(150)) +
+                                scaleIn(initialScale = 0.8f, animationSpec = tween(150)) +
+                                expandHorizontally(expandFrom = Alignment.End, animationSpec = tween(150)),
+                            exit = fadeOut(tween(120)) +
+                                scaleOut(targetScale = 0.8f, animationSpec = tween(120)) +
+                                shrinkHorizontally(shrinkTowards = Alignment.End, animationSpec = tween(120)),
+                        ) {
+                            AnimatedContent(
+                                targetState = isGenerating,
+                                transitionSpec = {
+                                    (fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140)))
+                                        .togetherWith(
+                                            fadeOut(tween(110)) + scaleOut(targetScale = 0.85f, animationSpec = tween(110)),
+                                        )
+                                },
+                                label = "composer_trailing_action",
+                            ) { generating ->
+                                if (generating) {
+                                    IconButton(
+                                        onClick = onStop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("stop_generation_button"),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(38.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                TrayiIcon(
+                                                    icon = TrayiIcons.Stop,
+                                                    contentDescription = stringResource(R.string.chat_stop_generation),
+                                                    size = TrayiIconSize.Medium,
+                                                    tint = MaterialTheme.colorScheme.onError,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val sendContainerColor by animateColorAsState(
+                                        targetValue = if (canSend) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        animationSpec = tween(120),
+                                        label = "send_button_bg",
+                                    )
+                                    val sendIconTint by animateColorAsState(
+                                        targetValue = if (canSend) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        },
+                                        animationSpec = tween(120),
+                                        label = "send_button_tint",
+                                    )
+                                    IconButton(
+                                        onClick = onSend,
+                                        enabled = canSend,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("send_message_button"),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = sendContainerColor,
+                                            modifier = Modifier.size(38.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                TrayiIcon(
+                                                    icon = TrayiIcons.Send,
+                                                    contentDescription = stringResource(R.string.chat_send_message),
+                                                    size = TrayiIconSize.Medium,
+                                                    tint = sendIconTint,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
